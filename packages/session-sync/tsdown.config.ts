@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url'
 import type { UserConfig } from 'tsdown'
 import { transform } from 'lightningcss'
 
-const PLUGIN_ID = '@linbin-mk/dsh-session-sync'
+const PLUGIN_ID = 'dsh-moss-session-sync'
 
 /** The platform module specifiers the harness shell shares into its frozen module table. */
 const CLIENT_EXTERNALS: readonly string[] = [

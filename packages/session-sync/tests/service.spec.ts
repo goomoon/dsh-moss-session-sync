@@ -257,7 +257,7 @@ describe('SessionSyncService', () => {
         intervalMinutes: 5,
       },
     })
-    ctx.on('session-sync/completed', (payload) => { completed.push(payload) })
+    ctx.on('moss-session-sync/completed', (payload) => { completed.push(payload) })
 
     await waitFor(() => completed.length > 0, 'startup cycle completion event')
 
@@ -288,7 +288,7 @@ describe('SessionSyncService', () => {
     expect(completed).toHaveLength(2)
 
     // A settings commit re-arms the timer through the watch path.
-    await ctx.settings.update('session-sync', { intervalMinutes: 2 })
+    await ctx.settings.update('moss-session-sync', { intervalMinutes: 2 })
     expect(service.status().lastError).toBeUndefined()
   })
 
@@ -313,7 +313,7 @@ describe('SessionSyncService', () => {
           },
         delayMs: 20,
       })
-      ctx.on('session-sync/completed', (payload) => { completed.push(payload) })
+      ctx.on('moss-session-sync/completed', (payload) => { completed.push(payload) })
 
       const first = service.syncNow() // a cycle starts before the startup timer fires
       expect(service.status().running).toBe(true)
@@ -353,7 +353,7 @@ describe('SessionSyncService', () => {
           },
         delayMs: 20,
       })
-      ctx.on('session-sync/completed', (payload) => { completed.push(payload) })
+      ctx.on('moss-session-sync/completed', (payload) => { completed.push(payload) })
 
       await vi.advanceTimersByTimeAsync(50)
       expect(completed).toHaveLength(0)
@@ -361,7 +361,7 @@ describe('SessionSyncService', () => {
       // The settings page writes the switch on; the very next interval tick
       // must run a cycle — a plugin armed only at mount would stay idle until
       // the harness restarted it.
-      const enabling = ctx.settings.update('session-sync', { enabled: true })
+      const enabling = ctx.settings.update('moss-session-sync', { enabled: true })
       await vi.advanceTimersByTimeAsync(0)
       await enabling
       // The row's own initial commit is applied outside this write; give the
@@ -423,8 +423,8 @@ describe('SessionSyncService', () => {
     })
     // A repo artifact exists, so both the import and export paths reach the
     // failing readFrom and record contained errors instead of failing.
-    const repoArtifact = join(root, 'session-sync', 'repo', 'workspaces', WS_KEY, 'session-a.jsonl')
-    await mkdir(join(root, 'session-sync', 'repo', 'workspaces', WS_KEY), { recursive: true })
+    const repoArtifact = join(root, 'moss-session-sync', 'repo', 'workspaces', WS_KEY, 'session-a.jsonl')
+    await mkdir(join(root, 'moss-session-sync', 'repo', 'workspaces', WS_KEY), { recursive: true })
     await writeFile(repoArtifact, artifact.replace('"cwd":"demo"', '"cwd":"demo"'))
 
     await waitFor(() => service.status().lastSyncAt !== undefined, 'contained-failure cycle')
@@ -452,7 +452,7 @@ describe('SessionSyncService', () => {
       dshHome: root,
     })
     // A file squatting on the `workspaces` directory makes the listing fail with ENOTDIR.
-    const repo = join(root, 'session-sync', 'repo')
+    const repo = join(root, 'moss-session-sync', 'repo')
     await mkdir(repo, { recursive: true })
     await writeFile(join(repo, 'workspaces'), 'not a directory')
 
@@ -487,11 +487,11 @@ describe('SessionSyncService', () => {
     })
 
     const artifact = sessionArtifact()
-    const repoArtifact = join(root, 'session-sync', 'repo', 'workspaces', WS_KEY, 'session-a.jsonl')
-    await mkdir(join(root, 'session-sync', 'repo', 'workspaces', WS_KEY), { recursive: true })
+    const repoArtifact = join(root, 'moss-session-sync', 'repo', 'workspaces', WS_KEY, 'session-a.jsonl')
+    await mkdir(join(root, 'moss-session-sync', 'repo', 'workspaces', WS_KEY), { recursive: true })
     await writeFile(repoArtifact, artifact)
-    await writeFile(join(root, 'session-sync', 'repo', 'sync.json'), selectionFile(['session-a']).content)
-    await writeFile(join(root, 'session-sync', 'repo', 'workspaces', WS_KEY, 'manifest.json'), workspaceSeed([])[1]!.content)
+    await writeFile(join(root, 'moss-session-sync', 'repo', 'sync.json'), selectionFile(['session-a']).content)
+    await writeFile(join(root, 'moss-session-sync', 'repo', 'workspaces', WS_KEY, 'manifest.json'), workspaceSeed([])[1]!.content)
 
     await waitFor(() => service.status().lastSyncAt !== undefined && !service.status().running, 'warm-up cycle')
     expect(service.status().lastError).toBeUndefined()
@@ -554,7 +554,7 @@ describe('SessionSyncService', () => {
     await waitFor(() => service.status().lastSyncAt !== undefined, 'import cycle')
 
     // The import armed a mark, persisted under the harness home.
-    const marksFile = join(root, 'session-sync', 'switch-notices.json')
+    const marksFile = join(root, 'moss-session-sync', 'switch-notices.json')
     await waitFor(() => {
       try { return readFileSync(marksFile, 'utf8').includes('session-a') } catch { return false }
     }, 'marks file write')
@@ -624,7 +624,7 @@ describe('SessionSyncService', () => {
       workspaces: fakeWorkspaceRegistry([{ title: WS_NAME, path: project }]),
     })
 
-    const marksFile = join(root, 'session-sync', 'switch-notices.json')
+    const marksFile = join(root, 'moss-session-sync', 'switch-notices.json')
     await waitFor(() => {
       try { return readFileSync(marksFile, 'utf8').includes('session-a') } catch { return false }
     }, 'first import marks')
@@ -704,7 +704,7 @@ describe('SessionSyncService', () => {
     })
 
     // A worktree with four pushed commits, standing in for a grown history.
-    const work = join(root, 'session-sync', 'repo')
+    const work = join(root, 'moss-session-sync', 'repo')
     await mkdir(work, { recursive: true })
     await execFileAsync('git', ['init'], { cwd: work })
     await execFileAsync('git', ['config', 'user.name', 'test'], { cwd: work })

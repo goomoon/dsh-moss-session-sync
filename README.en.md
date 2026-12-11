@@ -1,20 +1,25 @@
-English | [简体中文](https://github.com/linbin-mk/dsh-session-sync/blob/main/README.md)
+English | [简体中文](https://github.com/goomoon/dsh-moss-session-sync/blob/main/README.md)
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/linbin-mk/dsh-session-sync/main/packages/session-sync/icon.png" width="72" alt="dsh-session-sync icon">
+  <img src="https://raw.githubusercontent.com/goomoon/dsh-moss-session-sync/main/packages/session-sync/icon.png" width="72" alt="dsh-session-sync icon">
 </p>
 
-# dsh-session-sync
+# dsh-moss-session-sync
 
-[![npm version](https://img.shields.io/npm/v/@linbin-mk/dsh-session-sync)](https://www.npmjs.com/package/@linbin-mk/dsh-session-sync)
-[![publish workflow](https://github.com/linbin-mk/dsh-session-sync/actions/workflows/publish.yml/badge.svg)](https://github.com/linbin-mk/dsh-session-sync/actions/workflows/publish.yml)
-[![license](https://img.shields.io/npm/l/@linbin-mk/dsh-session-sync)](LICENSE)
-[![node](https://img.shields.io/node/v/@linbin-mk/dsh-session-sync)](package.json)
+> **This repository is a self-maintained fork of [linbin-mk/dsh-session-sync](https://github.com/linbin-mk/dsh-session-sync), published as `dsh-moss-session-sync`.** Thanks to the original author.
+>
+> The package name, Loader entry id, local state directory (`~/.dsh/moss-session-sync/`), HTTP routes (`/moss-session-sync/*`) and slot ids are all independent, so this fork can coexist with upstream or be swapped back at any time.
+> The **artifact format marker in the git repo stays `dsh-session-sync`**, so repos written by either side remain readable by both.
+
+[![npm version](https://img.shields.io/npm/v/dsh-moss-session-sync)](https://www.npmjs.com/package/dsh-moss-session-sync)
+[![publish workflow](https://github.com/goomoon/dsh-moss-session-sync/actions/workflows/publish.yml/badge.svg)](https://github.com/goomoon/dsh-moss-session-sync/actions/workflows/publish.yml)
+[![license](https://img.shields.io/npm/l/dsh-moss-session-sync)](LICENSE)
+[![node](https://img.shields.io/node/v/dsh-moss-session-sync)](package.json)
 
 A third-party session-sync plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH): it syncs **the sessions you picked by hand** across machines through one git repository, and ships its own web UI.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/linbin-mk/dsh-session-sync/main/docs/images/settings-sync-top.png" width="820" alt="The Session Sync settings page: master switch, Git remote, branch, interval, and the synced sessions">
+  <img src="https://raw.githubusercontent.com/goomoon/dsh-moss-session-sync/main/docs/images/settings-sync-top.png" width="820" alt="The Session Sync settings page: master switch, Git remote, branch, interval, and the synced sessions">
 </p>
 
 *Settings → Session Sync: the master switch, the SSH remote, and the synced set all live here. The entry point for picking sessions is the sidebar session row's `...` menu.*
@@ -22,7 +27,7 @@ A third-party session-sync plugin for [DeepSeek Harness](https://github.com/deep
 ```
 ┌───────────── machine A ─────────────┐      ┌───────────── machine B ─────────────┐
 │ DSH host ── session-sync plugin ────┼─git──┼─── session-sync plugin ── DSH host ──│
-│   └─ /session-sync/* (own HTTP API) │      │   └─ /session-sync/* (own HTTP API) │
+│   └─ /moss-session-sync/* (own HTTP API) │      │   └─ /moss-session-sync/* (own HTTP API) │
 │ browser UI ── fetch (same origin)   │      │ browser UI ── fetch (same origin)    │
 └─────────────────────────────────────┘      └─────────────────────────────────────┘
 ```
@@ -46,19 +51,19 @@ A third-party session-sync plugin for [DeepSeek Harness](https://github.com/deep
 
 ### Session-row menu: you decide which session syncs
 
-![The sidebar session row's "..." menu](https://raw.githubusercontent.com/linbin-mk/dsh-session-sync/main/docs/images/session-row-menu.png)
+![The sidebar session row's "..." menu](https://raw.githubusercontent.com/goomoon/dsh-moss-session-sync/main/docs/images/session-row-menu.png)
 
 *An unsynced session reads "Sync session"; a synced one reads "Session syncing". Either opens the sync records and "Close sync".*
 
 ### Settings: waiting for a matching workspace, git cleanup, and sync status
 
-![The lower half of the settings page](https://raw.githubusercontent.com/linbin-mk/dsh-session-sync/main/docs/images/settings-sync-bottom.png)
+![The lower half of the settings page](https://raw.githubusercontent.com/goomoon/dsh-moss-session-sync/main/docs/images/settings-sync-bottom.png)
 
 *The set groups by workspace; sessions the repository holds while this machine has no same-named workspace stay as a warned group that states the remedy.*
 
 ### Dark mode
 
-![The Session Sync settings page in dark mode](https://raw.githubusercontent.com/linbin-mk/dsh-session-sync/main/docs/images/settings-dark-collapsed.png)
+![The Session Sync settings page in dark mode](https://raw.githubusercontent.com/goomoon/dsh-moss-session-sync/main/docs/images/settings-dark-collapsed.png)
 
 ## How it works
 
@@ -100,16 +105,16 @@ The harness RPC table (`apiproxy`) is a static, compiler-locked registry — a t
 
 | Route | Method | Purpose |
 |---|---|---|
-| `/session-sync/status` | GET | Read-only sync status view |
-| `/session-sync/selection` | GET | Session-set tree (workspace → session) + waiting-for-a-match |
-| `/session-sync/sessions/<id>` | POST | Add the session to the sync set |
-| `/session-sync/sessions/<id>` | DELETE | Close the sync for that session |
-| `/session-sync/sessions/<id>/records` | GET | That session's sync records (machine + time, newest first) |
-| `/session-sync/sync-now` | POST | Run one sync cycle, answer the fresh state |
-| `/session-sync/cleanup-now` | POST | Run one git-space cleanup, answer the fresh state |
-| `/session-sync/settings` | GET | Settings view (`writable` + section) |
-| `/session-sync/settings` | POST | Merge a patch into the settings section (host validates) |
-| `/session-sync/logs` | GET | Recent sync logs (within the window, newest first, `?limit=` up to 500) |
+| `/moss-session-sync/status` | GET | Read-only sync status view |
+| `/moss-session-sync/selection` | GET | Session-set tree (workspace → session) + waiting-for-a-match |
+| `/moss-session-sync/sessions/<id>` | POST | Add the session to the sync set |
+| `/moss-session-sync/sessions/<id>` | DELETE | Close the sync for that session |
+| `/moss-session-sync/sessions/<id>/records` | GET | That session's sync records (machine + time, newest first) |
+| `/moss-session-sync/sync-now` | POST | Run one sync cycle, answer the fresh state |
+| `/moss-session-sync/cleanup-now` | POST | Run one git-space cleanup, answer the fresh state |
+| `/moss-session-sync/settings` | GET | Settings view (`writable` + section) |
+| `/moss-session-sync/settings` | POST | Merge a patch into the settings section (host validates) |
+| `/moss-session-sync/logs` | GET | Recent sync logs (within the window, newest first, `?limit=` up to 500) |
 
 The browser half calls these routes with plain `fetch`. Write routes refuse cross-origin requests (the `Origin` header must name this server's own host) and malformed bodies. The settings section reads and writes through the harness's shared config form (`ctx.configForms`, addressed by the profile entry id `session-sync`); the plugin's own settings routes keep two jobs: `GET` displays the configuration with the route's own `writable` posture while the shared form has no live Host document (loading, unavailable, or disposed), and `POST` is the only write path that carries the host's refusal reason.
 
@@ -125,7 +130,7 @@ The UI itself also rides entirely on the harness's open slots — nothing needs 
 ## Repository layout
 
 ```
-packages/session-sync/  @linbin-mk/dsh-session-sync (host half + browser half, one package)
+packages/session-sync/  dsh-moss-session-sync (host half + browser half, one package)
 ```
 
 The host package holds the sync engine (`engine.ts`, `format.ts`, `git.ts`, `settings.ts`), the selection-tree projection (`selection.ts`), the service (`index.ts`), and the HTTP surface (`api.ts`, `routes.ts`). The browser package holds the settings page, the session tree, the session-row menu item, the sync-log dialog, the status footer, the page controller, and the fetch client.
@@ -190,9 +195,9 @@ logs/            cycle logs
 
 ### 0.6.0 breaking change: the two packages became one
 
-The Host half and the browser half are now **one package**, `@linbin-mk/dsh-session-sync`: `main` is the Host plugin, `exports["./client"]` is the browser bundle the Web client loads, and `dsh.client` + `dsh.bundle` let **one** profile row carry both (the same shape the harness uses for `@deepseek-ai/dsh-experimental-inspector`). `@linbin-mk/dsh-client-ui-settings-sync` receives no further releases.
+The Host half and the browser half are now **one package**, `dsh-moss-session-sync`: `main` is the Host plugin, `exports["./client"]` is the browser bundle the Web client loads, and `dsh.client` + `dsh.bundle` let **one** profile row carry both (the same shape the harness uses for `@deepseek-ai/dsh-experimental-inspector`). `@linbin-mk/dsh-client-ui-settings-sync` receives no further releases.
 
-- **Upgrade takes two steps**: remove the old row first with `dsh plugin --profile <name> remove @linbin-mk/dsh-client-ui-settings-sync`, then `dsh plugin --profile <name> add @linbin-mk/dsh-session-sync`. Leaving the old row in place keeps the old package registering the same slots (`settings.section` / `sidebar.footer.action` / `sidebar.workspaces.session.menu.item` / `shell.overlay`) beside the merged one.
+- **Upgrade takes two steps**: remove the old row first with `dsh plugin --profile <name> remove @linbin-mk/dsh-client-ui-settings-sync`, then `dsh plugin --profile <name> add dsh-moss-session-sync`. Leaving the old row in place keeps the old package registering the same slots (`settings.section` / `sidebar.footer.action` / `sidebar.workspaces.session.menu.item` / `shell.overlay`) beside the merged one.
 - The old browser package's empty `./invariant` companion export is gone as well; no patch row referenced it.
 
 ### 0.5.0 breaking change: from "pinning is syncing" to explicit per-session sync
@@ -208,7 +213,7 @@ Install the published package into a custom Web profile. It declares a `dsh.bund
 
 ```sh
 dsh --profile web-sync --from-default-profile web --dump-config
-dsh plugin --profile web-sync add @linbin-mk/dsh-session-sync
+dsh plugin --profile web-sync add dsh-moss-session-sync
 dsh --profile web-sync
 ```
 
@@ -225,14 +230,14 @@ dsh plugin --profile web-sync add ./linbin-mk-dsh-session-sync-*.tgz
 Remove both from the same profile:
 
 ```sh
-dsh plugin --profile web-sync remove @linbin-mk/dsh-session-sync
+dsh plugin --profile web-sync remove dsh-moss-session-sync
 ```
 
 ## Composition
 
 ```yaml
-- id: session-sync
-  name: '@linbin-mk/dsh-session-sync'
+- id: moss-session-sync
+  name: 'dsh-moss-session-sync'
   config:
     startupSyncDelayMs: 3000
 ```
@@ -265,7 +270,7 @@ Matching by name happens before every import. Sessions that cannot land do not d
 - No credentials are stored by the plugin: the git remote is your SSH URL and the key lives in `~/.ssh`.
 - Machine paths never enter the repository (export rewrites them to the workspace key).
 - Write routes enforce a same-origin check; status and settings reads are side-effect free.
-- The plugin's own git commits use the fixed identity `dsh-session-sync <dsh-session-sync@localhost>`.
+- The plugin's own git commits use the fixed identity `dsh-session-sync <dsh-moss-session-sync@localhost>`.
 
 ## Development
 

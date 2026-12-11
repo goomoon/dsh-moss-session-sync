@@ -47,7 +47,7 @@ describe('session-sync live configuration', () => {
     const composed = await composeSessionSync({ startupSyncDelayMs: 60_000, persistence: fakePersistence() })
     expect(composed.service.getSettings()).toEqual(DEFAULT_SECTION)
     expect(composed.service.settingsWritable).toBe(true)
-    const descriptor = composed.ctx.settings.describe().find(candidate => String(candidate.ns) === 'session-sync')
+    const descriptor = composed.ctx.settings.describe().find(candidate => String(candidate.ns) === 'moss-session-sync')
     expect(descriptor?.autoGenerate).toBe(false)
   })
 
@@ -134,7 +134,7 @@ describe('session-sync live configuration', () => {
       },
     })
     const completed: unknown[] = []
-    composed.ctx.on('session-sync/completed', (payload) => { completed.push(payload) })
+    composed.ctx.on('moss-session-sync/completed', (payload) => { completed.push(payload) })
     // The first cycle runs on the real clock: it drives git, whose retry
     // backoff sleeps on `setTimeout`, and a fake clock would freeze that sleep
     // instead of letting the worktree finish preparing.

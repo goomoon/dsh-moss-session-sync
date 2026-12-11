@@ -15,14 +15,14 @@
  * harness commits a live edit into these references and the settings page
  * addresses the entry by its id (`session-sync`), which is exported here as
  * {@link SESSION_SYNC_NAMESPACE}.
- * @module @linbin-mk/dsh-session-sync/settings
+ * @module dsh-moss-session-sync/settings
  */
 
 import type { Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 
 /** Profile entry id of the host row, and the settings namespace the browser half addresses. */
-export const SESSION_SYNC_NAMESPACE = 'session-sync'
+export const SESSION_SYNC_NAMESPACE = 'moss-session-sync'
 
 /** Default interval between automatic sync cycles, in minutes. */
 export const DEFAULT_INTERVAL_MINUTES = 5

@@ -15,7 +15,7 @@
  * machine-neutral on purpose: it travels with the log through git like any
  * other event, and the machine that imports it later arms its own notice
  * for its own first chat.
- * @module @linbin-mk/dsh-session-sync/switch-notice
+ * @module dsh-moss-session-sync/switch-notice
  */
 
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'

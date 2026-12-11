@@ -1,6 +1,6 @@
 {
-  "name": "dsh-session-sync",
-  "version": "0.10.0",
+  "name": "dsh-moss-session-sync",
+  "version": "0.11.0",
   "private": true,
   "description": "Third-party session-sync plugin for DeepSeek Harness: git-backed cross-machine session sync with its own web settings surface",
   "license": "MIT",
@@ -8,11 +8,11 @@
   "author": "linbin-mk (https://github.com/linbin-mk)",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/linbin-mk/dsh-session-sync.git"
+    "url": "git+https://github.com/goomoon/dsh-moss-session-sync.git"
   },
-  "homepage": "https://github.com/linbin-mk/dsh-session-sync#readme",
+  "homepage": "https://github.com/goomoon/dsh-moss-session-sync#readme",
   "bugs": {
-    "url": "https://github.com/linbin-mk/dsh-session-sync/issues"
+    "url": "https://github.com/goomoon/dsh-moss-session-sync/issues"
   },
   "keywords": [
     "dsh",
@@ -32,7 +32,7 @@
   },
   "scripts": {
     "build": "pnpm -r build",
-    "typecheck": "pnpm --filter @linbin-mk/dsh-session-sync build && pnpm -r typecheck",
+    "typecheck": "pnpm --filter dsh-moss-session-sync build && pnpm -r typecheck",
     "test": "pnpm -r test"
   },
   "devDependencies": {

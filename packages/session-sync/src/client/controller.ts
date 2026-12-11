@@ -30,7 +30,7 @@ import type {
 import type { SyncApi } from './api.ts'
 
 /** Settings namespace owned by the host session-sync plugin. */
-export const SESSION_SYNC_SETTINGS_NAMESPACE = 'session-sync'
+export const SESSION_SYNC_SETTINGS_NAMESPACE = 'moss-session-sync'
 
 /** Interval choices the page offers (minutes). */
 export const SYNC_INTERVAL_CHOICES = [1, 5, 10, 30] as const

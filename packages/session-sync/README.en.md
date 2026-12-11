@@ -1,17 +1,17 @@
-English | [简体中文](https://github.com/linbin-mk/dsh-session-sync/blob/main/packages/session-sync/README.md)
+English | [简体中文](https://github.com/goomoon/dsh-moss-session-sync/blob/main/packages/session-sync/README.md)
 
-# @linbin-mk/dsh-session-sync
+# dsh-moss-session-sync
 
-[![npm version](https://img.shields.io/npm/v/@linbin-mk/dsh-session-sync)](https://www.npmjs.com/package/@linbin-mk/dsh-session-sync)
-[![license](https://img.shields.io/npm/l/@linbin-mk/dsh-session-sync)](LICENSE)
+[![npm version](https://img.shields.io/npm/v/dsh-moss-session-sync)](https://www.npmjs.com/package/dsh-moss-session-sync)
+[![license](https://img.shields.io/npm/l/dsh-moss-session-sync)](LICENSE)
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/linbin-mk/dsh-session-sync/main/packages/session-sync/icon.png" width="88" alt="@linbin-mk/dsh-session-sync">
+  <img src="https://raw.githubusercontent.com/goomoon/dsh-moss-session-sync/main/packages/session-sync/icon.png" width="88" alt="dsh-moss-session-sync">
 </p>
 
 A third-party session-sync plugin for DeepSeek Harness: it syncs **the sessions you picked by hand** across machines through one git repository, with its own web UI. **One package carries both halves** — the host half is the automatic sync service (`ctx.sessionSync`), and the browser half is the settings page, the session-row menu item, the sidebar status dot, and the sync-records dialog.
 
-![The Session Sync settings page](https://raw.githubusercontent.com/linbin-mk/dsh-session-sync/main/docs/images/settings-sync-top.png)
+![The Session Sync settings page](https://raw.githubusercontent.com/goomoon/dsh-moss-session-sync/main/docs/images/settings-sync-top.png)
 
 *Settings → Session Sync: the master switch, the SSH remote, and the synced set all live here. Pick sessions from the sidebar session row's `...` menu.*
 
@@ -19,11 +19,11 @@ Install (requires DeepSeek Harness `0.2.1-rc.3`):
 
 ```sh
 dsh --profile web-sync --from-default-profile web --dump-config
-dsh plugin --profile web-sync add @linbin-mk/dsh-session-sync
+dsh plugin --profile web-sync add dsh-moss-session-sync
 dsh --profile web-sync
 ```
 
-A picked session shows up in the other machine's same-named workspace; while this machine has no workspace of that name, it waits in the settings page's "No matching workspace" group and lands on the next cycle after you create one. See the [repository README](https://github.com/linbin-mk/dsh-session-sync#readme) for the full guide, screenshots, and troubleshooting, and [`docs/spec/session-sync-v2.md`](https://github.com/linbin-mk/dsh-session-sync/blob/main/docs/spec/session-sync-v2.md) for the implementation contract. This package exports:
+A picked session shows up in the other machine's same-named workspace; while this machine has no workspace of that name, it waits in the settings page's "No matching workspace" group and lands on the next cycle after you create one. See the [repository README](https://github.com/goomoon/dsh-moss-session-sync#readme) for the full guide, screenshots, and troubleshooting, and [`docs/spec/session-sync-v2.md`](https://github.com/goomoon/dsh-moss-session-sync/blob/main/docs/spec/session-sync-v2.md) for the implementation contract. This package exports:
 
 - `SessionSyncService` (default): the cordis service — live configuration of the profile row, timers, single-flight cycles, the same-origin HTTP routes, and the `session-sync/completed` event.
 - The engine (`decideSelectionSync`, `assignWorkspaceKey`, `foldTitle`, `compareLogs`, `runSyncCycle`), the repo format helpers (`parseSelection`/`serializeSelection`, `parseManifest`/`serializeManifest`, `parseRecords`/`mergeRecords`/`serializeRecords`, `parseState`/`serializeState`, `parseLocalSelection`/`serializeLocalSelection`), `GitRepository`/`GitError`, and the configuration contract (`Config`/`ConfigInput`, `SESSION_SYNC_NAMESPACE`, `readSettings`, `validateSessionSyncSettings`).
@@ -37,8 +37,8 @@ The browser half lives **in this same package**: `exports["./client"]` is the bu
 ## Composition
 
 ```yaml
-- id: session-sync
-  name: '@linbin-mk/dsh-session-sync'
+- id: moss-session-sync
+  name: 'dsh-moss-session-sync'
   config:
     startupSyncDelayMs: 3000
 ```
@@ -70,30 +70,30 @@ Archive lists stay a convergent grow-only union: every machine unions the reposi
 
 | Route | Method | Purpose |
 |---|---|---|
-| `/session-sync/status` | GET | Read-only status view |
-| `/session-sync/selection` | GET | Session-set tree (workspace → session) + waiting-for-a-match |
-| `/session-sync/sessions/<id>` | POST | Add the session to the sync set and fire a cycle immediately |
-| `/session-sync/sessions/<id>` | DELETE | Close the sync for that session |
-| `/session-sync/sessions/<id>/records` | GET | That session's sync records (machine + time, newest first) |
-| `/session-sync/sync-now` | POST | Run one cycle, answer the fresh state |
-| `/session-sync/cleanup-now` | POST | Run one git-space cleanup, answer the fresh state |
-| `/session-sync/settings` | GET | `{ writable, settings }` (displayed with the route's `writable` while the shared form has no live Host document) |
-| `/session-sync/settings` | POST | Merge a patch (host validates, answers `{ ok: true }` or `400 { error }`) |
-| `/session-sync/logs` | GET | Recent sync logs |
+| `/moss-session-sync/status` | GET | Read-only status view |
+| `/moss-session-sync/selection` | GET | Session-set tree (workspace → session) + waiting-for-a-match |
+| `/moss-session-sync/sessions/<id>` | POST | Add the session to the sync set and fire a cycle immediately |
+| `/moss-session-sync/sessions/<id>` | DELETE | Close the sync for that session |
+| `/moss-session-sync/sessions/<id>/records` | GET | That session's sync records (machine + time, newest first) |
+| `/moss-session-sync/sync-now` | POST | Run one cycle, answer the fresh state |
+| `/moss-session-sync/cleanup-now` | POST | Run one git-space cleanup, answer the fresh state |
+| `/moss-session-sync/settings` | GET | `{ writable, settings }` (displayed with the route's `writable` while the shared form has no live Host document) |
+| `/moss-session-sync/settings` | POST | Merge a patch (host validates, answers `{ ok: true }` or `400 { error }`) |
+| `/moss-session-sync/logs` | GET | Recent sync logs |
 
-The session routes hang off a `prefix` registration (`/session-sync/sessions`) because a session id is not a fixed path segment. Write routes enforce a same-origin check and reject malformed bodies; a session id is shape-checked against `session-…` before it reaches any path.
+The session routes hang off a `prefix` registration (`/moss-session-sync/sessions`) because a session id is not a fixed path segment. Write routes enforce a same-origin check and reject malformed bodies; a session id is shape-checked against `session-…` before it reaches any path.
 
 ## Configuration
 
-The Cordis Config of the `session-sync` profile row: `startupSyncDelayMs` (a deployment choice, default 3000) plus the user-editable `enabled`, `remote` (SSH URL), `branch` (default `main`), `intervalMinutes` (default 5), and `cleanup`. v2 removed `mappings`: what synchronizes is the plugin's own explicit set, cross-machine placement goes by workspace name, and a machine carries no per-project configuration at all. The settings page reads and writes these fields through the harness configuration form (`ctx.configForms.get('session-sync')`), and every write persists into the profile patch document. See the [repository README](https://github.com/linbin-mk/dsh-session-sync#readme) for the full table.
+The Cordis Config of the `session-sync` profile row: `startupSyncDelayMs` (a deployment choice, default 3000) plus the user-editable `enabled`, `remote` (SSH URL), `branch` (default `main`), `intervalMinutes` (default 5), and `cleanup`. v2 removed `mappings`: what synchronizes is the plugin's own explicit set, cross-machine placement goes by workspace name, and a machine carries no per-project configuration at all. The settings page reads and writes these fields through the harness configuration form (`ctx.configForms.get('session-sync')`), and every write persists into the profile patch document. See the [repository README](https://github.com/goomoon/dsh-moss-session-sync#readme) for the full table.
 
 ## The browser half
 
 `src/client/` is the Web client half: the settings page (`settings.section`, id `sync`: four cards, a pinned save bar, and the collection tree in `SyncSelectionTree.tsx`), the sidebar status dot (`sidebar.footer.action`, id `session-sync-status`), the session row menu entry (`sidebar.workspaces.session.menu.item`, id `session-sync.toggle`, order 500), and the sync-records dialog (`shell.overlay`, id `session-sync.dialog`). The collection tree deliberately reproduces the sidebar session tree's row anatomy (34px workspace row, 32px session row, 16px leading slot, trailing relative time swapped for the "..." menu) with the same `ui-primitives` atoms (icons, `StateDot`, `Menu`, `Tag`, `relativeTime`), so the two surfaces cannot drift apart; the sidebar's own components are harness-private source that no published package ships, which is why a third-party plugin aligns this way.
 
-The settings section travels the harness's generic config form (`ctx.configForms.get('session-sync')`: reads, pushed subscriptions, revision-fenced `mutate` writes), so it never touches the harness RPC table; status, the selection tree, manual sync/cleanup, and per-session records travel the plugin's own same-origin HTTP API (`/session-sync/*`, plain `fetch`).
+The settings section travels the harness's generic config form (`ctx.configForms.get('session-sync')`: reads, pushed subscriptions, revision-fenced `mutate` writes), so it never touches the harness RPC table; status, the selection tree, manual sync/cleanup, and per-session records travel the plugin's own same-origin HTTP API (`/moss-session-sync/*`, plain `fetch`).
 
-**Editability**: when the shared form is ready and writable (`status === 'ready' && writable`) it owns the writes and the controls are live; the plugin's own `GET` / `POST /session-sync/settings` only cover a shared form with no live Host document yet (loading, unavailable, or disposed) — `GET` uses the route's `writable` to decide whether that view is writable, and `POST` is the only write path that carries the Host's refusal reason (the config form collapses a refusal to `false` and drops it). Harness 0.2.1-alpha.3 dropped the `mode` field from the config-form snapshot (an authenticated browser always persists preferences on the Host document), which is why v0.8.1's "any non-Host mode is read-only" branch is gone. Workspace choices come from the standard `useWorkspaces` hook.
+**Editability**: when the shared form is ready and writable (`status === 'ready' && writable`) it owns the writes and the controls are live; the plugin's own `GET` / `POST /moss-session-sync/settings` only cover a shared form with no live Host document yet (loading, unavailable, or disposed) — `GET` uses the route's `writable` to decide whether that view is writable, and `POST` is the only write path that carries the Host's refusal reason (the config form collapses a refusal to `false` and drops it). Harness 0.2.1-alpha.3 dropped the `mode` field from the config-form snapshot (an authenticated browser always persists preferences on the Host document), which is why v0.8.1's "any non-Host mode is read-only" branch is gone. Workspace choices come from the standard `useWorkspaces` hook.
 
 `lib/client.js` is built by `tsdown.config.ts` into a CJS closure factory (`window.__ModuleLoader__.load`), with CSS Modules inlined as a `<style data-plugin>` tag at build time. The build carries a purity gate: platform modules (`react`, `ui-slots`, `ui-primitives`, …) stay external, and a cross-plugin value import fails the build.
 

@@ -19,7 +19,7 @@
  * metadata), {@link GitRepository.gc} prunes the dropped objects, and
  * {@link GitRepository.pushForce} publishes the truncated history through a
  * lease-guarded force push.
- * @module @linbin-mk/dsh-session-sync/git
+ * @module dsh-moss-session-sync/git
  */
 
 import { execFile } from 'node:child_process'
@@ -58,8 +58,8 @@ function sleep(ms: number): Promise<void> {
 const SSH_COMMAND = 'ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes'
 
 /** Commit identity used for the plugin's own commits. */
-const COMMIT_USER_NAME = 'dsh-session-sync'
-const COMMIT_USER_EMAIL = 'dsh-session-sync@localhost'
+const COMMIT_USER_NAME = 'dsh-moss-session-sync'
+const COMMIT_USER_EMAIL = 'dsh-moss-session-sync@localhost'
 
 /** A git command failed: exit code plus the captured stderr. */
 export class GitError extends Error {

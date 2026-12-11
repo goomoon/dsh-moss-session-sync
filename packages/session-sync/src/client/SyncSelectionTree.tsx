@@ -21,7 +21,7 @@
  * tree renders with, so the two surfaces cannot drift apart by plugin-local
  * restyling.
  *
- * @module @linbin-mk/dsh-session-sync/client/SyncSelectionTree
+ * @module dsh-moss-session-sync/client/SyncSelectionTree
  */
 
 import { useEffect, useState } from 'react'

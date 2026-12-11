@@ -3,18 +3,18 @@
  * web server (registered through the open `webServer` service, so this plugin
  * needs no harness core changes):
  *
- * - `GET    /session-sync/status`            — the read-only status view
- * - `GET    /session-sync/selection`         — the selection tree (workspaces → sessions)
- * - `POST   /session-sync/sessions/<id>`     — select a session for synchronization
- * - `DELETE /session-sync/sessions/<id>`     — close sync for a session
- * - `GET    /session-sync/sessions/<id>/records` — that session's sync records (newest first)
- * - `POST   /session-sync/sync-now`          — run one cycle, answer the fresh status view
- * - `POST   /session-sync/cleanup-now`       — run one git-space cleanup, answer the fresh view
- * - `GET    /session-sync/settings`          — the settings view (writable + section)
- * - `POST   /session-sync/settings`          — merge a patch into the settings section
- * - `GET    /session-sync/logs`              — recent cycle-log records (newest first)
+ * - `GET    /moss-session-sync/status`            — the read-only status view
+ * - `GET    /moss-session-sync/selection`         — the selection tree (workspaces → sessions)
+ * - `POST   /moss-session-sync/sessions/<id>`     — select a session for synchronization
+ * - `DELETE /moss-session-sync/sessions/<id>`     — close sync for a session
+ * - `GET    /moss-session-sync/sessions/<id>/records` — that session's sync records (newest first)
+ * - `POST   /moss-session-sync/sync-now`          — run one cycle, answer the fresh status view
+ * - `POST   /moss-session-sync/cleanup-now`       — run one git-space cleanup, answer the fresh view
+ * - `GET    /moss-session-sync/settings`          — the settings view (writable + section)
+ * - `POST   /moss-session-sync/settings`          — merge a patch into the settings section
+ * - `GET    /moss-session-sync/logs`              — recent cycle-log records (newest first)
  *
- * The session routes ride one prefix registration (`/session-sync/sessions`),
+ * The session routes ride one prefix registration (`/moss-session-sync/sessions`),
  * because a session id is not a fixed path segment.
  *
  * Write routes reject cross-origin requests (the Origin header must name this
@@ -23,7 +23,7 @@
  * host's validation message and nothing is persisted. The browser half calls
  * these routes with same-origin `fetch`, bypassing the apiproxy RPC table a
  * third-party plugin cannot extend.
- * @module @linbin-mk/dsh-session-sync/routes
+ * @module dsh-moss-session-sync/routes
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -39,13 +39,13 @@ const DEFAULT_LOG_LIMIT = 200
 const MAX_LOG_LIMIT = 500
 
 /** Route pathnames the plugin registers. */
-export const STATUS_PATH = '/session-sync/status'
-export const SELECTION_PATH = '/session-sync/selection'
-export const SESSIONS_PATH = '/session-sync/sessions'
-export const SYNC_NOW_PATH = '/session-sync/sync-now'
-export const CLEANUP_NOW_PATH = '/session-sync/cleanup-now'
-export const SETTINGS_PATH = '/session-sync/settings'
-export const LOGS_PATH = '/session-sync/logs'
+export const STATUS_PATH = '/moss-session-sync/status'
+export const SELECTION_PATH = '/moss-session-sync/selection'
+export const SESSIONS_PATH = '/moss-session-sync/sessions'
+export const SYNC_NOW_PATH = '/moss-session-sync/sync-now'
+export const CLEANUP_NOW_PATH = '/moss-session-sync/cleanup-now'
+export const SETTINGS_PATH = '/moss-session-sync/settings'
+export const LOGS_PATH = '/moss-session-sync/logs'
 
 /** One session route parsed out of the prefix registration. */
 export type SessionRoute =
@@ -54,7 +54,7 @@ export type SessionRoute =
   | { kind: 'unknown' }
 
 /**
- * Parse the pathname tail of one `/session-sync/sessions/...` request.
+ * Parse the pathname tail of one `/moss-session-sync/sessions/...` request.
  * @param pathname - the request's pathname.
  * @returns the parsed session route.
  */

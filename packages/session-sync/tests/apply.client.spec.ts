@@ -38,8 +38,8 @@ async function bench(answers: { selection?: unknown; status?: unknown } = {}) {
   // The plugin's client half reads the selection at apply time; the routes
   // themselves are exercised by the host's own specs.
   const fetchMock = vi.fn(async (path: string) => {
-    if (path === '/session-sync/selection') return jsonResponse(answers.selection ?? { workspaces: [], pending: [], total: 0 })
-    if (path === '/session-sync/status') return jsonResponse(answers.status ?? { configured: false })
+    if (path === '/moss-session-sync/selection') return jsonResponse(answers.selection ?? { workspaces: [], pending: [], total: 0 })
+    if (path === '/moss-session-sync/status') return jsonResponse(answers.status ?? { configured: false })
     return jsonResponse({})
   })
   vi.stubGlobal('fetch', fetchMock)
@@ -80,7 +80,7 @@ describe('session-sync apply', () => {
 
     const footer = before.slots.entries('sidebar.footer.action')[0]!
     expect(footer.component).toBe(SyncStatusFooter)
-    expect(footer).toMatchObject({ id: 'session-sync-status', order: 0 })
+    expect(footer).toMatchObject({ id: 'moss-session-sync-status', order: 0 })
     const footerInjected = footer.inject!() as unknown as SyncStatusFooterInjected
     expect(footerInjected.t('statusNormal')).toBe('会话同步正常')
     expect(footerInjected.controller).toBe(injected.controller)
@@ -94,7 +94,7 @@ describe('session-sync apply', () => {
 
     const menu = slots.entries('sidebar.workspaces.session.menu.item')[0]!
     expect(menu.component).toBe(SessionSyncMenuItem)
-    expect(menu).toMatchObject({ id: 'session-sync.toggle', order: 500 })
+    expect(menu).toMatchObject({ id: 'moss-session-sync.toggle', order: 500 })
     const menuInjected = menu.inject!() as unknown as SessionSyncMenuItemInjected
     expect(menuInjected.t('menuSync')).toBe('同步会话')
     expect(menuInjected.t('menuSyncing')).toBe('会话同步中')
@@ -115,7 +115,7 @@ describe('session-sync apply', () => {
 
     const dialog = slots.entries('shell.overlay')[0]!
     expect(dialog.component).toBe(SessionSyncDialog)
-    expect(dialog).toMatchObject({ id: 'session-sync.dialog', order: 0 })
+    expect(dialog).toMatchObject({ id: 'moss-session-sync.dialog', order: 0 })
     const dialogInjected = dialog.inject!() as unknown as SessionSyncDialogInjected
     expect(dialogInjected.t('closeSync')).toBe('关闭同步')
     expect(dialogInjected.hooks.request.getSnapshot()).toBeNull()
@@ -155,8 +155,8 @@ describe('session-sync apply', () => {
     declare(slots)
     await ctx.plugin({ inject: [...inject], apply }).await()
 
-    expect(readsOf('/session-sync/status')).toBe(1)
-    expect(readsOf('/session-sync/selection')).toBe(1)
+    expect(readsOf('/moss-session-sync/status')).toBe(1)
+    expect(readsOf('/moss-session-sync/selection')).toBe(1)
     const injected = slots.entries('settings.section')[0]!.inject!() as unknown as SyncSectionInjected
     await vi.waitFor(() => { expect(injected.controller.store.getSnapshot().selection).toEqual(selection) })
     await vi.waitFor(() => { expect(injected.controller.store.getSnapshot().sync?.configured).toBe(true) })
@@ -172,7 +172,7 @@ describe('session-sync apply', () => {
     declare(slots)
     await ctx.plugin({ inject: [...inject], apply }).await()
     expect(() => {
-      remote.$dispatch('settings/document-updated', ['session-sync'])
+      remote.$dispatch('settings/document-updated', ['moss-session-sync'])
       remote.$dispatch('settings/document-updated', ['other-namespace'])
       ctx.emit('connection/reset')
     }).not.toThrow()
@@ -182,28 +182,28 @@ describe('session-sync apply', () => {
     const { ctx, remote, slots, readsOf } = await bench()
     declare(slots)
     await ctx.plugin({ inject: [...inject], apply }).await()
-    const reads = readsOf('/session-sync/selection')
-    const statusReads = readsOf('/session-sync/status')
+    const reads = readsOf('/moss-session-sync/selection')
+    const statusReads = readsOf('/moss-session-sync/status')
 
     remote.$dispatch('settings/document-updated', ['other-namespace'])
-    expect(readsOf('/session-sync/selection')).toBe(reads)
-    expect(readsOf('/session-sync/status')).toBe(statusReads)
-    remote.$dispatch('settings/document-updated', ['session-sync'])
-    expect(readsOf('/session-sync/selection')).toBe(reads + 1)
-    expect(readsOf('/session-sync/status')).toBe(statusReads + 1)
+    expect(readsOf('/moss-session-sync/selection')).toBe(reads)
+    expect(readsOf('/moss-session-sync/status')).toBe(statusReads)
+    remote.$dispatch('settings/document-updated', ['moss-session-sync'])
+    expect(readsOf('/moss-session-sync/selection')).toBe(reads + 1)
+    expect(readsOf('/moss-session-sync/status')).toBe(statusReads + 1)
     ctx.emit('connection/reset')
-    expect(readsOf('/session-sync/selection')).toBe(reads + 2)
-    expect(readsOf('/session-sync/status')).toBe(statusReads + 2)
+    expect(readsOf('/moss-session-sync/selection')).toBe(reads + 2)
+    expect(readsOf('/moss-session-sync/status')).toBe(statusReads + 2)
   })
 
   it('reads the session-sync section through the shared configuration form and adopts its publishes', async () => {
     const { ctx, slots, configForms } = await bench()
     declare(slots)
     await ctx.plugin({ inject: [...inject], apply }).await()
-    expect(configForms.requested).toContain('session-sync')
+    expect(configForms.requested).toContain('moss-session-sync')
 
     const injected = slots.entries('settings.section')[0]!.inject!() as unknown as SyncSectionInjected
-    configForms.form('session-sync').publish({
+    configForms.form('moss-session-sync').publish({
       enabled: true, remote: 'git@example.com:team/repo.git', branch: 'main', intervalMinutes: 5,
     })
     // The accepted section reached the page without a route round-trip.

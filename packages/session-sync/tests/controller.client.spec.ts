@@ -61,7 +61,7 @@ describe('SyncSectionController.load', () => {
   })
 
   it('names the settings namespace it addresses', () => {
-    expect(SESSION_SYNC_SETTINGS_NAMESPACE).toBe('session-sync')
+    expect(SESSION_SYNC_SETTINGS_NAMESPACE).toBe('moss-session-sync')
     expect(SYNC_INTERVAL_CHOICES).toContain(5)
   })
 

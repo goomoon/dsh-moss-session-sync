@@ -5,7 +5,7 @@
  * (this package's `./client` half) imports these types type-only;
  * the runtime values travel as JSON over the routes registered in
  * {@link ./routes.ts}.
- * @module @linbin-mk/dsh-session-sync/api
+ * @module dsh-moss-session-sync/api
  */
 
 import type { SessionSyncSettings } from './settings.ts'
@@ -115,7 +115,7 @@ export interface SessionSyncStatusView {
   cleanupErrorAt?: string
 }
 
-/** Response of `GET /session-sync/settings`. */
+/** Response of `GET /moss-session-sync/settings`. */
 export interface SessionSyncSettingsView {
   /** Whether the mounted settings provider accepts writes. */
   writable: boolean
@@ -123,13 +123,13 @@ export interface SessionSyncSettingsView {
   settings: SessionSyncSettings
 }
 
-/** Response of `GET /session-sync/logs`. */
+/** Response of `GET /moss-session-sync/logs`. */
 export interface SessionSyncLogsView {
   /** Cycle records within the retention window, newest first. */
   entries: SyncLogEntry[]
 }
 
-/** Response of `GET /session-sync/sessions/<id>/records`. */
+/** Response of `GET /moss-session-sync/sessions/<id>/records`. */
 export interface SessionSyncRecordsView {
   /** That session's synchronization records, newest first. */
   records: SessionSyncRecord[]

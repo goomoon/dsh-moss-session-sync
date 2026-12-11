@@ -110,7 +110,7 @@ async function compose(
 }
 
 async function configureSync(ctx: Context, remote: string): Promise<void> {
-  await ctx.settings.update('session-sync', { enabled: true, remote })
+  await ctx.settings.update('moss-session-sync', { enabled: true, remote })
 }
 
 /**
@@ -385,7 +385,7 @@ describe('session-sync Loader composition', () => {
     await expect(access(join(checkout, 'workspaces', key))).rejects.toThrow()
 
     // The cycle log is where a contained failure would surface.
-    const logDir = join(home, 'session-sync', 'logs')
+    const logDir = join(home, 'moss-session-sync', 'logs')
     const [logFile] = await readdir(logDir)
     const records = (await readFile(join(logDir, logFile!), 'utf8'))
       .trim().split('\n').map(line => JSON.parse(line) as { kind: string; errors?: string[] })
@@ -421,9 +421,9 @@ describe('session-sync Loader composition', () => {
 
     const machine = await compose('dsh-sync-web-', home, { 'fake-webserver': fakeWebServer })
     expect(registered.sort()).toEqual([
-      '/session-sync/cleanup-now', '/session-sync/logs', '/session-sync/selection',
-      '/session-sync/sessions', '/session-sync/settings', '/session-sync/status',
-      '/session-sync/sync-now',
+      '/moss-session-sync/cleanup-now', '/moss-session-sync/logs', '/moss-session-sync/selection',
+      '/moss-session-sync/sessions', '/moss-session-sync/settings', '/moss-session-sync/status',
+      '/moss-session-sync/sync-now',
     ])
     expect(mounted).toBe(7)
 

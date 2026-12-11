@@ -41,7 +41,7 @@ describe('FetchSyncApi routes', () => {
     }))
     const view = await api.status()
 
-    expect(fetchMock.mock.calls[0]![0]).toBe('/session-sync/status')
+    expect(fetchMock.mock.calls[0]![0]).toBe('/moss-session-sync/status')
     expect(view.syncedCount).toBe(2)
     expect(view.pending).toEqual([{ key: 'ws-2', name: 'other', sessionIds: ['s9'], matches: 0 }])
     expect(view.lastRun).toEqual({
@@ -63,7 +63,7 @@ describe('FetchSyncApi routes', () => {
       total: 1,
     }))
     const view = await api.getSelection()
-    expect(fetchMock.mock.calls[0]![0]).toBe('/session-sync/selection')
+    expect(fetchMock.mock.calls[0]![0]).toBe('/moss-session-sync/selection')
     expect(view.total).toBe(1)
     expect(view.workspaces[0]!.sessions[0]).toEqual({ id: 's1', title: 'Demo', present: true, addedAt: 'a', conflicts: 0 })
   })
@@ -73,8 +73,8 @@ describe('FetchSyncApi routes', () => {
     await api.selectSession('s 1/2')
     await api.closeSession('s 1/2')
 
-    expect(fetchMock.mock.calls[0]).toEqual(['/session-sync/sessions/s%201%2F2', { method: 'POST' }])
-    expect(fetchMock.mock.calls[1]).toEqual(['/session-sync/sessions/s%201%2F2', { method: 'DELETE' }])
+    expect(fetchMock.mock.calls[0]).toEqual(['/moss-session-sync/sessions/s%201%2F2', { method: 'POST' }])
+    expect(fetchMock.mock.calls[1]).toEqual(['/moss-session-sync/sessions/s%201%2F2', { method: 'DELETE' }])
   })
 
   it('reads one session\u2019s records and decodes them', async () => {
@@ -86,7 +86,7 @@ describe('FetchSyncApi routes', () => {
     }))
     const records = await api.getRecords('s1')
 
-    expect(fetchMock.mock.calls[0]![0]).toBe('/session-sync/sessions/s1/records')
+    expect(fetchMock.mock.calls[0]![0]).toBe('/moss-session-sync/sessions/s1/records')
     expect(records).toEqual([
       { host: 'machine-b', at: '2026-09-29T10:20:00.000Z', direction: 'pull', events: 12, result: 'ok' },
       { host: 'machine-a', at: '2026-09-29T09:00:00.000Z', direction: 'push', events: 3, result: 'conflict' },
@@ -98,8 +98,8 @@ describe('FetchSyncApi routes', () => {
     await api.syncNow()
     await api.cleanupNow()
 
-    expect(fetchMock.mock.calls[0]).toEqual(['/session-sync/sync-now', { method: 'POST' }])
-    expect(fetchMock.mock.calls[1]).toEqual(['/session-sync/cleanup-now', { method: 'POST' }])
+    expect(fetchMock.mock.calls[0]).toEqual(['/moss-session-sync/sync-now', { method: 'POST' }])
+    expect(fetchMock.mock.calls[1]).toEqual(['/moss-session-sync/cleanup-now', { method: 'POST' }])
   })
 
   it('reads the cycle log with its limit and reads/writes the settings view', async () => {
@@ -108,10 +108,10 @@ describe('FetchSyncApi routes', () => {
     await api.getSettings()
     await api.updateSettings({ enabled: false })
 
-    expect(fetchMock.mock.calls[0]![0]).toBe('/session-sync/logs?limit=25')
-    expect(fetchMock.mock.calls[1]![0]).toBe('/session-sync/settings')
+    expect(fetchMock.mock.calls[0]![0]).toBe('/moss-session-sync/logs?limit=25')
+    expect(fetchMock.mock.calls[1]![0]).toBe('/moss-session-sync/settings')
     expect(fetchMock.mock.calls[2]).toEqual([
-      '/session-sync/settings',
+      '/moss-session-sync/settings',
       { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled: false }) },
     ])
   })
@@ -131,7 +131,7 @@ describe('FetchSyncApi routes', () => {
 
   it('refuses a malformed body instead of half-decoding it', async () => {
     stubFetch({ ok: true, status: 200, text: async () => 'not json' })
-    await expect(api.getRecords('s1')).rejects.toThrow('session-sync: malformed response from /session-sync/sessions/s1/records')
+    await expect(api.getRecords('s1')).rejects.toThrow('session-sync: malformed response from /moss-session-sync/sessions/s1/records')
   })
 })
 

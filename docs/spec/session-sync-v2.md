@@ -89,7 +89,7 @@ conflicts/<key>/<session-id>-<host>.jsonl    冲突副本
 
 ## 3. 选择与收敛
 
-本机状态是两个文件，都在 `$DSH_HOME/session-sync/` 下：
+本机状态是两个文件，都在 `$DSH_HOME/moss-session-sync/` 下：
 
 ```jsonc
 // selection.json —— 本机当前的同步集合（用户点击与采纳都写它）
@@ -145,15 +145,15 @@ conflicts/<key>/<session-id>-<host>.jsonl    冲突副本
 
 | 路由 | 方法 | 用途 | 变化 |
 |---|---|---|---|
-| `/session-sync/status` | GET | 状态视图（含 `syncedCount`、`pending`、`lastRun`） | 改 `pinnedCount` → `syncedCount` |
-| `/session-sync/selection` | GET | 集合树：工作区 → 会话 + 待匹配区 | 新增 |
-| `/session-sync/sessions/:id` | POST | 把会话加入同步集合 | 新增 |
-| `/session-sync/sessions/:id` | DELETE | 把会话移出集合（关闭同步） | 新增 |
-| `/session-sync/sessions/:id/records` | GET | 该会话的同步记录（机器+时间） | 新增 |
-| `/session-sync/sync-now` | POST | 立即同步 | 沿用 |
-| `/session-sync/cleanup-now` | POST | 立即清理 git 空间 | 沿用 |
-| `/session-sync/settings` | GET / POST | 设置视图与 patch 写入 | 沿用（去掉 mappings） |
-| `/session-sync/logs` | GET | 周期日志 | 沿用 |
+| `/moss-session-sync/status` | GET | 状态视图（含 `syncedCount`、`pending`、`lastRun`） | 改 `pinnedCount` → `syncedCount` |
+| `/moss-session-sync/selection` | GET | 集合树：工作区 → 会话 + 待匹配区 | 新增 |
+| `/moss-session-sync/sessions/:id` | POST | 把会话加入同步集合 | 新增 |
+| `/moss-session-sync/sessions/:id` | DELETE | 把会话移出集合（关闭同步） | 新增 |
+| `/moss-session-sync/sessions/:id/records` | GET | 该会话的同步记录（机器+时间） | 新增 |
+| `/moss-session-sync/sync-now` | POST | 立即同步 | 沿用 |
+| `/moss-session-sync/cleanup-now` | POST | 立即清理 git 空间 | 沿用 |
+| `/moss-session-sync/settings` | GET / POST | 设置视图与 patch 写入 | 沿用（去掉 mappings） |
+| `/moss-session-sync/logs` | GET | 周期日志 | 沿用 |
 
 写路由继续强制同源校验；`:id` 必须是合法 `SessionId`。
 
@@ -197,7 +197,7 @@ conflicts/<key>/<session-id>-<host>.jsonl    冲突副本
 
 ## 8.5 包结构（v0.6.0 起）
 
-host 与浏览器半边合并进**一个包** `@linbin-mk/dsh-session-sync`：`main` 是 Host 插件，`exports["./client"]` 是 Web 客户端加载的 bundle，`dsh.client` + `dsh.bundle` 让一行 profile 条目同时承载两半。源码分别位于 `src/`（host）与 `src/client/`（浏览器），构建是 `tsc -p . && tsdown`；测试共用一份 vitest 配置（组件用例自带 `// @vitest-environment jsdom`）。原独立包 `@linbin-mk/dsh-client-ui-settings-sync` 不再发布新版本，其空的 `./invariant` 伴生导出一并移除。
+host 与浏览器半边合并进**一个包** `dsh-moss-session-sync`：`main` 是 Host 插件，`exports["./client"]` 是 Web 客户端加载的 bundle，`dsh.client` + `dsh.bundle` 让一行 profile 条目同时承载两半。源码分别位于 `src/`（host）与 `src/client/`（浏览器），构建是 `tsc -p . && tsdown`；测试共用一份 vitest 配置（组件用例自带 `// @vitest-environment jsdom`）。原独立包 `@linbin-mk/dsh-client-ui-settings-sync` 不再发布新版本，其空的 `./invariant` 伴生导出一并移除。
 
 ## 9. 影响面
 

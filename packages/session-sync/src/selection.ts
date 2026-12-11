@@ -17,7 +17,7 @@
  * imported, which is what puts its sessions on the pending list. Matching is
  * by exactly-equal title — a renamed workspace simply does not match.
  *
- * @module @linbin-mk/dsh-session-sync/selection
+ * @module dsh-moss-session-sync/selection
  */
 
 import type { SessionSyncRecord, SyncSelectionEntry } from './format.ts'

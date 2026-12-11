@@ -12,7 +12,7 @@
  * cross-machine snapshot. Nothing about the harness pin set is read or
  * written. Configuration is the `session-sync` profile entry's live Config
  * (remote, branch, cadence, cleanup); the worktree lives under
- * `<harness home>/session-sync/repo`. Automatic cycles run on a timer driven
+ * `<harness home>/moss-session-sync/repo`. Automatic cycles run on a timer driven
  * by `intervalMinutes`, once shortly after startup, and on demand —
  * `syncNow()` from the settings page, or immediately after the user selects a
  * session from the row menu.
@@ -25,7 +25,7 @@
  * opened. After a successful cycle the `session-sync/completed` event
  * publishes the outcome so transports can refresh the client's session list.
  * When the composition mounts a `webServer`, the plugin also registers its own
- * same-origin HTTP API (`/session-sync/*`, see {@link ./routes.ts}) for the
+ * same-origin HTTP API (`/moss-session-sync/*`, see {@link ./routes.ts}) for the
  * browser half — no harness core package needs modification.
  *
  * Switch notice: every cycle that imports foreign events into a session arms
@@ -47,7 +47,7 @@
  * the kept commits onto a new root, so the newest tree — every current file
  * — is preserved exactly; other machines re-sync from the rewritten history
  * on their next cycle.
- * @module @linbin-mk/dsh-session-sync
+ * @module dsh-moss-session-sync
  */
 
 import { Service } from '@deepseek-ai/cordis'
@@ -72,7 +72,7 @@ import type {} from '@deepseek-ai/dsh-session-projection-cache'
 import { runSyncCycle } from './engine.ts'
 import type { SyncEngineDeps, SyncFilesystem, SyncPersistence, SyncProjectionCache, SyncWorkspaceRegistry } from './engine.ts'
 import {
-  parseLocalSelection, parseRecords, parseSelection, parseState, recordsRepoPath,
+  SESSION_ID_PATTERN, parseLocalSelection, parseRecords, parseSelection, parseState, recordsRepoPath,
   selectionRepoPath, serializeLocalSelection, serializeState,
 } from './format.ts'
 import type {
@@ -161,7 +161,7 @@ export interface SessionSyncCompleted {
 
 declare module '@deepseek-ai/cordis' {
   interface Events {
-    'session-sync/completed'(completed: SessionSyncCompleted): void
+    'moss-session-sync/completed'(completed: SessionSyncCompleted): void
   }
 
   interface Context {
@@ -181,16 +181,16 @@ function configuredSettings(settings: SessionSyncSettings): boolean {
   return settings.enabled && settings.remote.trim().length > 0
 }
 
-/** Session ids accepted from the web API must satisfy the repo's own pattern. */
-const SESSION_ID_PATTERN = /^session-[A-Za-z0-9-]+$/
-
 /**
  * Validate one session id from a web request before it reaches a file path.
+ * `SESSION_ID_PATTERN` is imported from `./format.ts` rather than duplicated
+ * here, so the web API and the repo reader can never disagree about which ids
+ * are legal.
  * @param id - the raw request parameter.
  * @returns the branded id.
  */
 function requireSessionId(id: string): SessionId {
-  if (!SESSION_ID_PATTERN.test(id)) throw new Error(`session-sync: invalid session id '${id}'`)
+  if (!SESSION_ID_PATTERN.test(id)) throw new Error(`dsh-moss-session-sync: invalid session id '${id}'`)
   return SessionId(id)
 }
 
@@ -258,7 +258,7 @@ export class SessionSyncService extends Service {
    * once: the repository, the switch-notice marks, and the cycle log all live
    * under it, and a running service keeps the home it started in.
    */
-  private readonly home = dshHomePath('session-sync')
+  private readonly home = dshHomePath('moss-session-sync')
   /** The cycle log (per-day JSONL under the harness home, 3-day window). */
   private readonly syncLog = new SyncLog(join(this.home, 'logs'))
   /** Session ids this machine imported and has not noticed yet (switch-notice marks). */
@@ -889,7 +889,7 @@ export class SessionSyncService extends Service {
         for (const id of result.importedIds) this.pendingSwitchNotices.add(id)
         await this.persistSwitchMarks()
       }
-      this.ctx.emit('session-sync/completed', {
+      this.ctx.emit('moss-session-sync/completed', {
         imported: result.imported,
         pushed: result.pushed,
         archived: result.archived,

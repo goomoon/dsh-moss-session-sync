@@ -1,20 +1,25 @@
-[English](https://github.com/linbin-mk/dsh-session-sync/blob/main/README.en.md) | 简体中文
+[English](https://github.com/goomoon/dsh-moss-session-sync/blob/main/README.en.md) | 简体中文
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/linbin-mk/dsh-session-sync/main/packages/session-sync/icon.png" width="72" alt="dsh-session-sync icon">
+  <img src="https://raw.githubusercontent.com/goomoon/dsh-moss-session-sync/main/packages/session-sync/icon.png" width="72" alt="dsh-session-sync icon">
 </p>
 
-# dsh-session-sync
+# dsh-moss-session-sync
 
-[![npm 版本](https://img.shields.io/npm/v/@linbin-mk/dsh-session-sync)](https://www.npmjs.com/package/@linbin-mk/dsh-session-sync)
-[![发布流水线](https://github.com/linbin-mk/dsh-session-sync/actions/workflows/publish.yml/badge.svg)](https://github.com/linbin-mk/dsh-session-sync/actions/workflows/publish.yml)
-[![许可证](https://img.shields.io/npm/l/@linbin-mk/dsh-session-sync)](LICENSE)
-[![Node](https://img.shields.io/node/v/@linbin-mk/dsh-session-sync)](package.json)
+> **本仓库是 [linbin-mk/dsh-session-sync](https://github.com/linbin-mk/dsh-session-sync) 的自维护 fork（`dsh-moss-session-sync`）。** 感谢原作者的工作。
+>
+> 插件包名、Loader 入口 id、本地状态目录（`~/.dsh/moss-session-sync/`）、HTTP 路由（`/moss-session-sync/*`）与槽位 id 均已独立，可与上游版本共存或随时切回；
+> git 仓库里的**工件格式标识仍为 `dsh-session-sync` 不变**，两边写出的仓库互相可读。
+
+[![npm 版本](https://img.shields.io/npm/v/dsh-moss-session-sync)](https://www.npmjs.com/package/dsh-moss-session-sync)
+[![发布流水线](https://github.com/goomoon/dsh-moss-session-sync/actions/workflows/publish.yml/badge.svg)](https://github.com/goomoon/dsh-moss-session-sync/actions/workflows/publish.yml)
+[![许可证](https://img.shields.io/npm/l/dsh-moss-session-sync)](LICENSE)
+[![Node](https://img.shields.io/node/v/dsh-moss-session-sync)](package.json)
 
 面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）的第三方会话同步插件：通过一个 git 仓库，在多台电脑之间同步**你亲手挑的**会话，并自带 Web 界面。
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/linbin-mk/dsh-session-sync/main/docs/images/settings-sync-top.png" width="820" alt="设置页的「会话同步」：总开关、Git 地址、分支、同步间隔与同步集合">
+  <img src="https://raw.githubusercontent.com/goomoon/dsh-moss-session-sync/main/docs/images/settings-sync-top.png" width="820" alt="设置页的「会话同步」：总开关、Git 地址、分支、同步间隔与同步集合">
 </p>
 
 *设置 → 会话同步：总开关、SSH 仓库与同步集合都在这一页。选中会话的入口在侧栏会话行的 `...` 菜单里。*
@@ -22,7 +27,7 @@
 ```
 ┌───────────── 电脑 A ─────────────┐      ┌───────────── 电脑 B ─────────────┐
 │ DSH host ── session-sync 插件 ───┼─git──┼─── session-sync 插件 ── DSH host ─│
-│   └─ /session-sync/*（自建 HTTP API）│    │   └─ /session-sync/*（自建 HTTP API）│
+│   └─ /moss-session-sync/*（自建 HTTP API）│    │   └─ /moss-session-sync/*（自建 HTTP API）│
 │ 浏览器 UI ── fetch（同源）        │      │ 浏览器 UI ── fetch（同源）        │
 └─────────────────────────────────┘      └─────────────────────────────────┘
 ```
@@ -46,19 +51,19 @@
 
 ### 会话行菜单：同步哪一个会话，由你决定
 
-![侧栏会话行的「...」菜单](https://raw.githubusercontent.com/linbin-mk/dsh-session-sync/main/docs/images/session-row-menu.png)
+![侧栏会话行的「...」菜单](https://raw.githubusercontent.com/goomoon/dsh-moss-session-sync/main/docs/images/session-row-menu.png)
 
 *未同步的会话显示「同步会话」，已同步的显示「会话同步中」；点开是同步记录与「关闭同步」。*
 
 ### 设置页：待匹配工作区、Git 空间清理与同步状态
 
-![设置页下半部分](https://raw.githubusercontent.com/linbin-mk/dsh-session-sync/main/docs/images/settings-sync-bottom.png)
+![设置页下半部分](https://raw.githubusercontent.com/goomoon/dsh-moss-session-sync/main/docs/images/settings-sync-bottom.png)
 
 *集合按工作区分组；仓库里有、本机却没有同名工作区的会话会作为带告警的分组留下，并写明补救方式。*
 
 ### 深色模式
 
-![深色模式下的会话同步设置页](https://raw.githubusercontent.com/linbin-mk/dsh-session-sync/main/docs/images/settings-dark-collapsed.png)
+![深色模式下的会话同步设置页](https://raw.githubusercontent.com/goomoon/dsh-moss-session-sync/main/docs/images/settings-dark-collapsed.png)
 
 ## 工作方式
 
@@ -100,16 +105,16 @@ harness 的 RPC 表（`apiproxy`）是编译器锁死的静态注册表——第
 
 | 路由 | 方法 | 用途 |
 |---|---|---|
-| `/session-sync/status` | GET | 只读同步状态视图 |
-| `/session-sync/selection` | GET | 同步集合树（工作区 → 会话）+ 待匹配 |
-| `/session-sync/sessions/<id>` | POST | 把会话加入同步集合 |
-| `/session-sync/sessions/<id>` | DELETE | 关闭该会话的同步 |
-| `/session-sync/sessions/<id>/records` | GET | 该会话的同步记录（机器 + 时间，新的在前） |
-| `/session-sync/sync-now` | POST | 执行一个同步周期并返回最新状态 |
-| `/session-sync/cleanup-now` | POST | 执行一次 git 空间清理并返回最新状态 |
-| `/session-sync/settings` | GET | 设置视图（`writable` + 配置段） |
-| `/session-sync/settings` | POST | 合并一个 patch 到设置段（host 校验） |
-| `/session-sync/logs` | GET | 最近同步日志（保留窗口内，新的在前，`?limit=` 上限 500） |
+| `/moss-session-sync/status` | GET | 只读同步状态视图 |
+| `/moss-session-sync/selection` | GET | 同步集合树（工作区 → 会话）+ 待匹配 |
+| `/moss-session-sync/sessions/<id>` | POST | 把会话加入同步集合 |
+| `/moss-session-sync/sessions/<id>` | DELETE | 关闭该会话的同步 |
+| `/moss-session-sync/sessions/<id>/records` | GET | 该会话的同步记录（机器 + 时间，新的在前） |
+| `/moss-session-sync/sync-now` | POST | 执行一个同步周期并返回最新状态 |
+| `/moss-session-sync/cleanup-now` | POST | 执行一次 git 空间清理并返回最新状态 |
+| `/moss-session-sync/settings` | GET | 设置视图（`writable` + 配置段） |
+| `/moss-session-sync/settings` | POST | 合并一个 patch 到设置段（host 校验） |
+| `/moss-session-sync/logs` | GET | 最近同步日志（保留窗口内，新的在前，`?limit=` 上限 500） |
 
 浏览器端用普通 `fetch` 调用这些路由。写路由拒绝跨源请求（`Origin` 头必须指向本服务器自身 host）和畸形请求体。设置段的读写走 harness 通用的 config form（`ctx.configForms`，入口 id 就是 profile 里的 `session-sync` 行）；插件自己的设置路由保留两个用途：`GET` 供共享表单还没有活的 Host 文档时（加载中、不可用或已销毁）按该路由自己的 `writable` 展示配置，`POST` 是唯一带回 host 拒绝原因的写入路径。
 
@@ -125,7 +130,7 @@ harness 的 RPC 表（`apiproxy`）是编译器锁死的静态注册表——第
 ## 仓库结构
 
 ```
-packages/session-sync/  @linbin-mk/dsh-session-sync（host 半边 + 浏览器半边，一个包）
+packages/session-sync/  dsh-moss-session-sync（host 半边 + 浏览器半边，一个包）
 ```
 
 host 包包含同步引擎（`engine.ts`、`format.ts`、`git.ts`、`settings.ts`）、选择树投影（`selection.ts`）、服务（`index.ts`）与 HTTP 层（`api.ts`、`routes.ts`）。浏览器包含设置页、集合树、会话行菜单项、同步日志弹窗、状态页脚、页面控制器与 fetch 客户端。
@@ -190,9 +195,9 @@ logs/            周期日志
 
 ### 0.6.0 破坏性变更：两个包合并成一个
 
-host 半边与浏览器半边现在是**同一个包** `@linbin-mk/dsh-session-sync`：`main` 是 Host 插件，`exports["./client"]` 是 Web 客户端加载的浏览器 bundle，`dsh.client` + `dsh.bundle` 让**一行** profile 条目同时承载两半（与 harness 自己的 `@deepseek-ai/dsh-experimental-inspector` 同一形态）。`@linbin-mk/dsh-client-ui-settings-sync` 不再发布新版本。
+host 半边与浏览器半边现在是**同一个包** `dsh-moss-session-sync`：`main` 是 Host 插件，`exports["./client"]` 是 Web 客户端加载的浏览器 bundle，`dsh.client` + `dsh.bundle` 让**一行** profile 条目同时承载两半（与 harness 自己的 `@deepseek-ai/dsh-experimental-inspector` 同一形态）。`@linbin-mk/dsh-client-ui-settings-sync` 不再发布新版本。
 
-- **升级要两步**：先 `dsh plugin --profile <name> remove @linbin-mk/dsh-client-ui-settings-sync` 把旧的那行摘掉，再 `dsh plugin --profile <name> add @linbin-mk/dsh-session-sync`。不摘旧行的话，旧包仍会注册同一批槽（`settings.section` / `sidebar.footer.action` / `sidebar.workspaces.session.menu.item` / `shell.overlay`），与新包重复。
+- **升级要两步**：先 `dsh plugin --profile <name> remove @linbin-mk/dsh-client-ui-settings-sync` 把旧的那行摘掉，再 `dsh plugin --profile <name> add dsh-moss-session-sync`。不摘旧行的话，旧包仍会注册同一批槽（`settings.section` / `sidebar.footer.action` / `sidebar.workspaces.session.menu.item` / `shell.overlay`），与新包重复。
 - 顺带删掉了旧浏览器包里的 `./invariant` 空伴生导出（没有任何 patch 行引用它）。
 
 ### 0.5.0 破坏性变更：从「置顶即同步」到「逐会话显式同步」
@@ -208,7 +213,7 @@ host 半边与浏览器半边现在是**同一个包** `@linbin-mk/dsh-session-s
 
 ```sh
 dsh --profile web-sync --from-default-profile web --dump-config
-dsh plugin --profile web-sync add @linbin-mk/dsh-session-sync
+dsh plugin --profile web-sync add dsh-moss-session-sync
 dsh --profile web-sync
 ```
 
@@ -225,14 +230,14 @@ dsh plugin --profile web-sync add ./linbin-mk-dsh-session-sync-*.tgz
 从同一个 profile 移除：
 
 ```sh
-dsh plugin --profile web-sync remove @linbin-mk/dsh-session-sync
+dsh plugin --profile web-sync remove dsh-moss-session-sync
 ```
 
 ## 组合配置
 
 ```yaml
-- id: session-sync
-  name: '@linbin-mk/dsh-session-sync'
+- id: moss-session-sync
+  name: 'dsh-moss-session-sync'
   config:
     startupSyncDelayMs: 3000
 ```
@@ -265,7 +270,7 @@ dsh plugin --profile web-sync remove @linbin-mk/dsh-session-sync
 - 插件不存储任何凭据：git 远端是你的 SSH 地址，key 在 `~/.ssh`。
 - 机器路径永不进入仓库（导出时改写为工作区 key）。
 - 写路由强制同源校验；状态与设置读取无副作用。
-- 插件自己的 git 提交使用固定身份 `dsh-session-sync <dsh-session-sync@localhost>`。
+- 插件自己的 git 提交使用固定身份 `dsh-session-sync <dsh-moss-session-sync@localhost>`。
 
 ## 开发
 

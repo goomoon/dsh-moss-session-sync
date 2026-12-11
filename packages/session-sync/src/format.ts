@@ -39,7 +39,7 @@
  * The artifact deliberately does not copy the JSONL backend's header, packed
  * rows, compression, or generation layout. Those are private storage choices;
  * this format uses only the public logical Session types.
- * @module @linbin-mk/dsh-session-sync/format
+ * @module dsh-moss-session-sync/format
  */
 
 import {
@@ -222,8 +222,15 @@ interface ParsedArtifactLine {
 /** Text encoding used for repo artifacts. */
 const TEXT_ENCODING = 'utf8' as const
 
-/** Session ids in the repo must satisfy this pattern before any import. */
-const SESSION_ID_PATTERN = /^session-[A-Za-z0-9-]+$/
+/**
+ * Session ids in the repo must satisfy this pattern before any import.
+ *
+ * DSH 0.2.1 writes `session-<uuid>`; DSH 0.2.2-rc.x writes a bare `<uuid>`.
+ * Both forms are accepted so a repo written by either side stays readable, and
+ * the character class (`A-Z a-z 0-9 -`) still rejects `.` and `/`, so path
+ * traversal through a crafted id remains impossible.
+ */
+export const SESSION_ID_PATTERN = /^(?!session-$)[A-Za-z0-9][A-Za-z0-9-]*$/
 
 /** Whether a value is a non-negative safe integer. */
 function isNonNegativeSafeInteger(value: unknown): value is number {
@@ -458,17 +465,21 @@ export function selectionRepoPath(): string {
 }
 
 /**
- * Decode the session id from a repo artifact file name (`<id>.jsonl`, with
- * `id` carrying its own `session-` prefix).
+ * Decode the session id from a repo artifact file name (`<id>.jsonl`).
+ *
+ * The whole stem is the id: a legacy `session-<uuid>` keeps its prefix, a
+ * DSH 0.2.2 bare `<uuid>` keeps none. Decoding and validating share
+ * {@link SESSION_ID_PATTERN}, so an id that survives one always survives the
+ * other — the round-trip cannot drift back into silently skipping artifacts.
  * @param filename - the artifact's base name inside a workspace directory.
  * @returns the branded id, or `undefined` when the name does not carry one.
  */
 export function sessionIdFromFilename(filename: string): SessionId | undefined {
-  const match = /^(session-[A-Za-z0-9-]+)\.jsonl$/.exec(filename)
+  const match = /^([A-Za-z0-9][A-Za-z0-9-]*)\.jsonl$/.exec(filename)
   if (match === null) return undefined
   const id = match[1]
-  /* v8 ignore next -- the capture group always exists when the pattern matched */
-  return id === undefined ? undefined : SessionId(id)
+  if (id === undefined || !SESSION_ID_PATTERN.test(id)) return undefined
+  return SessionId(id)
 }
 
 /** Serialize one workspace manifest. */

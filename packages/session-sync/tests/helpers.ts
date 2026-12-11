@@ -15,7 +15,7 @@ import type { SettingsPathOpView } from '@deepseek-ai/dsh-api-remotes/client'
 import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
   SessionSyncRecord, SessionSyncSelectionView, SessionSyncStatusView,
-} from '@linbin-mk/dsh-session-sync'
+} from 'dsh-moss-session-sync'
 
 /**
  * Bind a bare snapshot source to a selector hook. Vendored from the retired

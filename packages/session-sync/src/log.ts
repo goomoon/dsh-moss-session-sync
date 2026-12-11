@@ -5,7 +5,7 @@
  * describe one sync cycle's lifecycle — start, success (with counters and
  * contained failures), or failure (with the cycle-level error) — so the
  * settings page can show the recent history behind the status line.
- * @module @linbin-mk/dsh-session-sync/log
+ * @module dsh-moss-session-sync/log
  */
 
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'

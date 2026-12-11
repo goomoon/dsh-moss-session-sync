@@ -18,7 +18,7 @@
  * are the v2 additions: `sync.json`'s selection is what the row menu and the
  * settings page both read, and closing sync is the same route pair the host
  * engine uses.
- * @module @linbin-mk/dsh-session-sync/client/api
+ * @module dsh-moss-session-sync/client/api
  */
 
 import type {
@@ -34,13 +34,13 @@ import type {
  * `@linbin-mk/*` requires at runtime. The literals are restated here instead;
  * the wire contract itself still comes from the host's exported types.
  */
-const STATUS_PATH = '/session-sync/status'
-const SELECTION_PATH = '/session-sync/selection'
-const SESSIONS_PATH = '/session-sync/sessions'
-const SYNC_NOW_PATH = '/session-sync/sync-now'
-const CLEANUP_NOW_PATH = '/session-sync/cleanup-now'
-const SETTINGS_PATH = '/session-sync/settings'
-const LOGS_PATH = '/session-sync/logs'
+const STATUS_PATH = '/moss-session-sync/status'
+const SELECTION_PATH = '/moss-session-sync/selection'
+const SESSIONS_PATH = '/moss-session-sync/sessions'
+const SYNC_NOW_PATH = '/moss-session-sync/sync-now'
+const CLEANUP_NOW_PATH = '/moss-session-sync/cleanup-now'
+const SETTINGS_PATH = '/moss-session-sync/settings'
+const LOGS_PATH = '/moss-session-sync/logs'
 
 /** The plugin's HTTP surface as the page, the row menu, and the dialog consume it. */
 export interface SyncApi {

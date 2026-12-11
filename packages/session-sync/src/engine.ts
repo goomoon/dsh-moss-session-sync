@@ -96,7 +96,7 @@
  * on live events and cold reads — the import path triggers neither. Every
  * import (create and extend) therefore pre-warms the cache for that session.
  * Warm-up is fail-soft: a lost warm-up costs a fallback title, never data.
- * @module @linbin-mk/dsh-session-sync/engine
+ * @module dsh-moss-session-sync/engine
  */
 
 import { createHash } from 'node:crypto'

@@ -189,7 +189,7 @@ export function apply(ctx: ClientContext): void {
   }, SyncSection))
   ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
     name: 'sidebar.footer.action',
-    id: 'session-sync-status',
+    id: 'moss-session-sync-status',
     order: 0,
     inject: footerInjected,
   }, SyncStatusFooter))
@@ -197,7 +197,7 @@ export function apply(ctx: ClientContext): void {
   // archive rows (100…400).
   ctx.slots.inject('sidebar.workspaces.session.menu.item', () => ctx.slots.register({
     name: 'sidebar.workspaces.session.menu.item',
-    id: 'session-sync.toggle',
+    id: 'moss-session-sync.toggle',
     order: 500,
     inject: menuInjected,
   }, SessionSyncMenuItem))
@@ -205,7 +205,7 @@ export function apply(ctx: ClientContext): void {
   // request is pending, so it never competes with a toast for the same slot.
   ctx.slots.inject('shell.overlay', () => ctx.slots.register({
     name: 'shell.overlay',
-    id: 'session-sync.dialog',
+    id: 'moss-session-sync.dialog',
     order: 0,
     inject: dialogInjected,
   }, SessionSyncDialog))

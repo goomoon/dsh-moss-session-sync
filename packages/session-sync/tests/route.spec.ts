@@ -202,7 +202,7 @@ describe('registerSessionSyncRoutes', () => {
     expect((await call(handler, request({ method: 'POST', url: `${SESSIONS_PATH}/session-abc/records` }))).statusCode).toBe(405)
 
     const refusing = fakeService({
-      selectSession: vi.fn(() => Promise.reject(new Error('session-sync: invalid session id'))),
+      selectSession: vi.fn(() => Promise.reject(new Error('dsh-moss-session-sync: invalid session id'))),
     })
     const second = fakeWebServer()
     registerSessionSyncRoutes(second.webServer, refusing)
@@ -210,7 +210,7 @@ describe('registerSessionSyncRoutes', () => {
       .find(call => (call[0] as { path: string }).path === SESSIONS_PATH)![0].handler
     const bad = await call(secondHandler, request({ method: 'POST', url: `${SESSIONS_PATH}/nope` }))
     expect(bad.statusCode).toBe(400)
-    expect(json(bad)).toEqual({ error: 'session-sync: invalid session id' })
+    expect(json(bad)).toEqual({ error: 'dsh-moss-session-sync: invalid session id' })
   })
 
   it('answers the status view on GET status', async () => {
@@ -348,14 +348,14 @@ describe('registerSessionSyncRoutes', () => {
     const handler = (webServer.register as ReturnType<typeof vi.fn>).mock.calls
       .find(call => (call[0] as { path: string }).path === LOGS_PATH)![0].handler
 
-    const res = await call(handler, request({ url: '/session-sync/logs?limit=50' }))
+    const res = await call(handler, request({ url: '/moss-session-sync/logs?limit=50' }))
     expect(res.statusCode).toBe(200)
     expect(service.logs).toHaveBeenCalledWith(50)
 
-    await call(handler, request({ url: '/session-sync/logs?limit=99999' }))
+    await call(handler, request({ url: '/moss-session-sync/logs?limit=99999' }))
     expect(service.logs).toHaveBeenCalledWith(500)
 
-    await call(handler, request({ url: '/session-sync/logs?limit=garbage' }))
+    await call(handler, request({ url: '/moss-session-sync/logs?limit=garbage' }))
     expect(service.logs).toHaveBeenCalledWith(200)
 
     const refused = await call(handler, request({ method: 'POST' }))

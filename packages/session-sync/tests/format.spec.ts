@@ -292,10 +292,21 @@ describe('repo path helpers', () => {
 
   it('decodes session ids from file names and rejects foreign names', () => {
     expect(sessionIdFromFilename('session-abc-123.jsonl')).toBe(SessionId('session-abc-123'))
+    expect(sessionIdFromFilename('8a59d813-496d-4b10-a7c9-c5d88c902d40.jsonl'))
+      .toBe(SessionId('8a59d813-496d-4b10-a7c9-c5d88c902d40'))
+    expect(sessionIdFromFilename('session-.jsonl')).toBeUndefined()
     expect(sessionIdFromFilename('README.md')).toBeUndefined()
     expect(sessionIdFromFilename('session-../x.jsonl')).toBeUndefined()
     expect(sessionIdFromFilename('session-x.txt')).toBeUndefined()
     expect(sessionIdFromFilename('session-x.records.json')).toBeUndefined()
+  })
+
+  it('round-trips every accepted id through the repo path and back', () => {
+    for (const raw of ['session-a', 'session-abc-123', '8a59d813-496d-4b10-a7c9-c5d88c902d40']) {
+      const id = SessionId(raw)
+      expect(sessionRepoPath('ws-demo', id)).toBe(`workspaces/ws-demo/${raw}.jsonl`)
+      expect(sessionIdFromFilename(`${raw}.jsonl`)).toBe(id)
+    }
   })
 })
 
@@ -392,6 +403,18 @@ describe('selection snapshot', () => {
     expect(() => parseSelection(wrap({ ...valid, title: 7 }))).toThrow(/invalid title/)
     expect(() => parseSelection(wrap({ ...valid, addedAt: 'not a date' }))).toThrow(/invalid addedAt/)
     expect(() => parseSelection(wrap({ ...valid, addedBy: '' }))).toThrow(/invalid addedBy/)
+  })
+
+  it('accepts both the legacy session- prefix and a bare DSH 0.2.2 uuid', () => {
+    const wrap = (entry: unknown): string => JSON.stringify({
+      version: 2, host: 'h', updatedAt: '2026-09-01T00:00:00.000Z', entries: [entry],
+    })
+    const valid = { key: 'ws-demo', workspaceName: 'demo', title: 'T', addedAt: '2026-09-01T00:00:00.000Z', addedBy: 'h' }
+    const bare = '8a59d813-496d-4b10-a7c9-c5d88c902d40'
+    expect(parseSelection(wrap({ ...valid, id: bare })).entries[0]?.id).toBe(bare)
+    expect(parseSelection(wrap({ ...valid, id: 'session-a' })).entries[0]?.id).toBe('session-a')
+    expect(() => parseSelection(wrap({ ...valid, id: 'session-' }))).toThrow(/invalid session id/)
+    expect(() => parseSelection(wrap({ ...valid, id: '-leading-dash' }))).toThrow(/invalid session id/)
   })
 
   it('rejects a snapshot carrying the same session twice', () => {
