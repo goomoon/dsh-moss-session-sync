@@ -42,6 +42,8 @@ import { SyncSection } from './SyncSection.tsx'
 import type { SyncSectionInjected } from './SyncSection.tsx'
 import { SyncStatusFooter } from './SyncStatusFooter.tsx'
 import type { SyncStatusFooterInjected } from './SyncStatusFooter.tsx'
+import { SessionSyncDot } from './SessionSyncDot.tsx'
+import type { SessionSyncDotInjected } from './SessionSyncDot.tsx'
 import { SessionSyncMenuItem } from './SessionSyncMenuItem.tsx'
 import type { SessionSyncMenuItemInjected } from './SessionSyncMenuItem.tsx'
 import { SessionSyncDialog } from './SessionSyncDialog.tsx'
@@ -54,6 +56,7 @@ import { en, zh, type SyncKey } from './locales.ts'
 
 export type { SyncSectionInjected, SyncSectionProps } from './SyncSection.tsx'
 export type { SyncStatusFooterInjected, SyncStatusFooterProps } from './SyncStatusFooter.tsx'
+export type { SessionSyncDotInjected, SessionSyncDotProps } from './SessionSyncDot.tsx'
 export type { SessionSyncMenuItemInjected, SessionSyncMenuItemProps } from './SessionSyncMenuItem.tsx'
 export type { SessionSyncDialogInjected, SessionSyncDialogProps, SyncRecordsRequest } from './SessionSyncDialog.tsx'
 export type { SyncKey } from './locales.ts'
@@ -135,6 +138,12 @@ export function apply(ctx: ClientContext): void {
     hooks: { snapshot: snapshotSource },
   })
 
+  const dotInjected = (): SessionSyncDotInjected => ({
+    controller,
+    t,
+    hooks: { snapshot: snapshotSource },
+  })
+
   const menuInjected = (): SessionSyncMenuItemInjected => ({
     hooks: { menu: menuSource },
     selectSession: (sessionId) => { void controller.selectSession(sessionId) },
@@ -195,6 +204,15 @@ export function apply(ctx: ClientContext): void {
   }, SyncStatusFooter))
   // Order 500 places the entry after ui-workspace's shipped pin/rename/fork/
   // archive rows (100…400).
+  // `leading` is the only seat adjacent to the row title: `trailing` renders
+  // after the timestamp. Order 10 keeps it ahead of ui-workspace's pin/archive
+  // actions (100/200); it renders nothing for sessions outside the sync set.
+  ctx.slots.inject('sidebar.session.row.leading', () => ctx.slots.register({
+    name: 'sidebar.session.row.leading',
+    id: 'moss-session-sync.state',
+    order: 10,
+    inject: dotInjected,
+  }, SessionSyncDot))
   ctx.slots.inject('sidebar.workspaces.session.menu.item', () => ctx.slots.register({
     name: 'sidebar.workspaces.session.menu.item',
     id: 'moss-session-sync.toggle',

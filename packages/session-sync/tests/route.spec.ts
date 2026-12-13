@@ -61,6 +61,8 @@ const statusView: SessionSyncStatusView = {
   configured: true,
   repoReady: true,
   running: false,
+  sessionStates: {},
+  selectedIds: [],
   syncedCount: 2,
   pending: [{ key: 'ws-late', name: 'late', sessionIds: ['session-x'], matches: 0 }],
   lastSyncAt: '2026-08-16T00:00:00.000Z',

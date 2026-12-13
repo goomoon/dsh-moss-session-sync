@@ -8,7 +8,8 @@ import { join } from 'node:path'
 import Storage from '@deepseek-ai/dsh-storage'
 import * as StorageJson from '@deepseek-ai/dsh-storage-json'
 import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 // Harness 0.2.1-rc.2's jsonl backend exports `name`/`Config`/`apply` instead of a
 // default export, so the builtin is mounted from its module namespace object.
@@ -21,6 +22,18 @@ import { composeSessionSync } from './compose.ts'
 import type { ComposeRow } from './compose.ts'
 
 const execFileAsync = promisify(execFile)
+
+/** 0.3.0 has no `sessions.create`: build stored data, then prepare/enter/announce it. */
+async function publishSession(ctx: any, id: string, cwd: string, events: SessionEvent[]): Promise<void> {
+  const header = { version: SESSION_FORMAT_VERSION, id: SessionId(id), createdAt: Date.now(), cwd, isSeeded: false }
+  const handle = await ctx.sessionPersistence.create(header as never)
+  try {
+    await handle.append(events)
+    await handle.flush()
+  } finally {
+    await handle.close()
+  }
+}
 
 let roots: string[] = []
 let contexts: Context[] = []
@@ -84,11 +97,12 @@ async function compose(
     { id: 'session-persistence', name: 'cordis:session-persistence', config: { root: join(home, 'sessions') } },
     ...options.workspaces === false ? [] : [{ id: 'workspaces', name: 'cordis:workspaces' }],
   ]
+  const fakeSessions = { get: (_id: SessionId): unknown => undefined }
   const builtins: Record<string, unknown> = {
     storage: Storage,
     'storage-json': StorageJson,
     'storage-domain': StorageDomain,
-    sessions: SessionStore,
+    sessions: fakeSessions,
     'session-persistence': JsonlSessionPersistence,
     workspaces: WorkspaceRegistry,
   }
@@ -159,10 +173,6 @@ describe('session-sync Loader composition', () => {
     process.env.DSH_HOME = homeA
     const machineA = await compose('dsh-sync-a-', homeA)
     await registerWorkspace(machineA.context, projA, 'demo')
-    const sessionA = machineA.context.sessions.create(SessionId('session-one'), { meta: { cwd: projA } })
-    const writerA = await machineA.context.sessionPersistence.create(sessionA.header, {
-      inheritedEventCount: sessionA.inheritedEventCount,
-    })
     const storedEvents = [
       { type: 'turn/start', seq: 0, time: 1, data: { turn: 1 } },
       { type: 'turn/end', seq: 1, time: 2, data: { turn: 1, reason: { kind: 'completed' } } },
@@ -171,9 +181,7 @@ describe('session-sync Loader composition', () => {
         data: { title: 'cross-machine title', messageSeqs: [], source: { kind: 'user' } },
       },
     ] as SessionEvent[]
-    await writerA.append(storedEvents)
-    await writerA.flush()
-    await writerA.close()
+    await publishSession(machineA.context, 'session-one', projA, storedEvents)
 
     await configureSync(machineA.context, bare)
     // The row menu's action: add to the shared selection. It also asks for a
@@ -235,12 +243,16 @@ describe('session-sync Loader composition', () => {
     // 「会话同步中」 without waiting for a local click.
     expect((await machineB.context.sessionSync.selection()).total).toBe(1)
 
-    // The import pre-warmed the projection cache: the list row's title is
-    // present immediately, without opening the session.
+    // The imported log carries the title, and the row menu renders it without
+    // the repo's fallback.
     const importedHandle = await machineB.context.sessionPersistence.open(SessionId('session-one'), 'read')
-    const titleRow = machineB.context.sessionProjectionCache.cachedSnapshot(importedHandle.header)
+    const rows = (await importedHandle.read()).events ?? []
     await importedHandle.close()
-    expect(titleRow?.values.title).toBe('cross-machine title')
+    expect(rows.some(event => event.type === 'session/title'
+      && (event.data as { title?: string }).title === 'cross-machine title')).toBe(true)
+    const titles = (await machineB.context.sessionSync.selection()).workspaces
+      .flatMap(group => group.sessions.map(session => session.title))
+    expect(titles).toContain('cross-machine title')
 
     // A third machine whose workspace title does not match imports nothing and
     // reports the wait instead of guessing a location.
@@ -297,16 +309,10 @@ describe('session-sync Loader composition', () => {
     process.env.DSH_HOME = homeA
     const machineA = await compose('dsh-sync-nr-a-', homeA)
     await registerWorkspace(machineA.context, projA, 'demo')
-    const sessionA = machineA.context.sessions.create(SessionId('session-one'), { meta: { cwd: projA } })
-    const writerA = await machineA.context.sessionPersistence.create(sessionA.header, {
-      inheritedEventCount: sessionA.inheritedEventCount,
-    })
-    await writerA.append([
+    await publishSession(machineA.context, 'session-one', projA, [
       { type: 'turn/start', seq: 0, time: 1, data: { turn: 1 } },
       { type: 'turn/end', seq: 1, time: 2, data: { turn: 1, reason: { kind: 'completed' } } },
     ] as SessionEvent[])
-    await writerA.flush()
-    await writerA.close()
     await configureSync(machineA.context, bare)
     await machineA.context.sessionSync.selectSession('session-one')
     expect((await machineA.context.sessionSync.syncNow()).lastError).toBeUndefined()
@@ -354,16 +360,10 @@ describe('session-sync Loader composition', () => {
     process.env.DSH_HOME = home
     const machine = await compose('dsh-sync-sweep-', home)
     await registerWorkspace(machine.context, project, 'demo')
-    const session = machine.context.sessions.create(SessionId('session-one'), { meta: { cwd: project } })
-    const writer = await machine.context.sessionPersistence.create(session.header, {
-      inheritedEventCount: session.inheritedEventCount,
-    })
-    await writer.append([
+    await publishSession(machine.context, 'session-one', project, [
       { type: 'turn/start', seq: 0, time: 1, data: { turn: 1 } },
       { type: 'turn/end', seq: 1, time: 2, data: { turn: 1, reason: { kind: 'completed' } } },
     ] as SessionEvent[])
-    await writer.flush()
-    await writer.close()
     await configureSync(machine.context, bare)
     await machine.context.sessionSync.selectSession('session-one')
     expect((await machine.context.sessionSync.syncNow()).lastError).toBeUndefined()

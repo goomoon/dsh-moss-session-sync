@@ -51,7 +51,8 @@ describe('SyncStatusFooter', () => {
     await mount({
       api: fakeSyncApi({ status: statusView({ configured: true, lastSyncAt: '2026-08-16T08:30:00.000Z' }) }),
     })
-    expect(screen.getByText(t('statusNormal'), { exact: false })).toBeTruthy()
+    expect(screen.getByRole('button').textContent).toContain(t('syncedCount', { count: 0 }))
+    expect(screen.getByRole('button').getAttribute('aria-label')).toContain(t('statusNormal'))
     expect(screen.getByText(new RegExp(t('lastSyncAt', { time: '' }).slice(0, 4)), { exact: false })).toBeTruthy()
   })
 
@@ -66,8 +67,8 @@ describe('SyncStatusFooter', () => {
         }),
       }),
     })
-    expect(screen.getByText(t('statusAbnormal'), { exact: false })).toBeTruthy()
-    expect(screen.getByRole('button').title).toContain('git push failed')
+    expect(screen.getByRole('button').textContent).toContain('同步失败')
+    expect(screen.getByRole('button').getAttribute('aria-label')).toContain('git push failed')
   })
 
   it('names the synced session count beside the last sync instant', async () => {
@@ -83,7 +84,7 @@ describe('SyncStatusFooter', () => {
 
   it('shows the syncing state while a cycle runs', async () => {
     await mount({ api: fakeSyncApi({ status: statusView({ configured: true, running: true }) }) })
-    expect(screen.getByText(t('syncing'), { exact: false })).toBeTruthy()
+    expect(screen.getByRole('button').textContent).toContain('同步中')
   })
 
   it('collapses to the rail dot without the text', async () => {
@@ -92,7 +93,7 @@ describe('SyncStatusFooter', () => {
       wide: false,
     })
     expect(screen.queryByText(t('statusNormal'), { exact: false })).toBeNull()
-    expect(screen.getByRole('button').getAttribute('aria-label')).toBe(t('statusNormal'))
+    expect(screen.getByRole('button').getAttribute('aria-label')).toContain(t('statusNormal'))
   })
 
   it('refreshes the status view on a timer', async () => {

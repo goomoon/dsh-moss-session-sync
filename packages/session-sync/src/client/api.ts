@@ -129,6 +129,17 @@ function decodeLastRun(value: unknown): SessionSyncStatusView['lastRun'] {
   }
 }
 
+/** Decode the per-session state map, dropping anything unrecognised. */
+function decodeSessionStates(value: unknown): Record<string, 'synced' | 'pending' | 'unclosed' | 'error'> {
+  const out: Record<string, 'synced' | 'pending' | 'unclosed' | 'error'> = {}
+  if (typeof value === 'object' && value !== null) {
+    for (const [id, state] of Object.entries(value)) {
+      if (state === 'synced' || state === 'pending' || state === 'unclosed' || state === 'error') out[id] = state
+    }
+  }
+  return out
+}
+
 /** Decode one status view with safe fallbacks for every field. */
 function decodeStatusView(value: unknown): SessionSyncStatusView {
   const view = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>
@@ -137,6 +148,8 @@ function decodeStatusView(value: unknown): SessionSyncStatusView {
     configured: view['configured'] === true,
     repoReady: view['repoReady'] === true,
     running: view['running'] === true,
+    sessionStates: decodeSessionStates(view['sessionStates']),
+    selectedIds: Array.isArray(view['selectedIds']) ? view['selectedIds'].filter((id): id is string => typeof id === 'string') : [],
     syncedCount: typeof view['syncedCount'] === 'number' ? view['syncedCount'] : 0,
     pending: decodePendingViews(view['pending']),
     ...typeof view['lastSyncAt'] === 'string' ? { lastSyncAt: view['lastSyncAt'] } : {},

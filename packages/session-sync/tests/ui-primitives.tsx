@@ -194,3 +194,21 @@ export const IconFolderOpenRegular = icon('IconFolderOpenRegular')
 export const IconFolderCloseRegular = icon('IconFolderCloseRegular')
 export const IconTriangleRightFillRegular = icon('IconTriangleRightFillRegular')
 export const IconEllipsisOutlineRegular = icon('IconEllipsisOutlineRegular')
+
+/**
+ * Hover tooltip. The real primitive renders a portal that appears after
+ * `delayMs`; the double keeps the label as a native `title` so a spec can
+ * still read what the occupant would show.
+ */
+export function Tooltip({
+  children, label,
+}: {
+  children?: ReactNode
+  label?: ReactNode
+  side?: 'top' | 'bottom'
+  align?: 'center' | 'end'
+  delayMs?: number
+  portal?: boolean
+}) {
+  return <span title={typeof label === 'string' ? label : undefined}>{children}</span>
+}

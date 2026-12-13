@@ -54,6 +54,10 @@ import { Service } from '@deepseek-ai/cordis'
 import type { Context, Fiber } from '@deepseek-ai/cordis'
 import type { PreStepDecision } from '@deepseek-ai/dsh-agent'
 import { SessionId } from '@deepseek-ai/dsh-session'
+// Type-only: applies the `ctx.sessions` Context merge (projection warm-up path).
+import type {} from '@deepseek-ai/dsh-session-store'
+// Type-only: `SessionData` is what `ctx.sessionData.open()` yields.
+import type { SessionData } from '@deepseek-ai/dsh-session-data'
 import z from '@deepseek-ai/schemastery'
 import { mkdir, readFile, readdir, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { hostname } from 'node:os'
@@ -70,6 +74,7 @@ import type {} from '@deepseek-ai/dsh-workspace'
 // Type-only: applies the `ctx.sessionProjectionCache` Context merge.
 import type {} from '@deepseek-ai/dsh-session-projection-cache'
 import { runSyncCycle } from './engine.ts'
+import type { SessionSyncState } from './api.ts'
 import type { SyncEngineDeps, SyncFilesystem, SyncPersistence, SyncProjectionCache, SyncWorkspaceRegistry } from './engine.ts'
 import {
   SESSION_ID_PATTERN, parseLocalSelection, parseRecords, parseSelection, parseState, recordsRepoPath,
@@ -84,7 +89,7 @@ import { GitRepository } from './git.ts'
 import { SyncLog } from './log.ts'
 import type { SyncLogEntry } from './log.ts'
 import {
-  Config, DEFAULT_STARTUP_SYNC_DELAY_MS, SESSION_SYNC_NAMESPACE,
+  CONFIG_KEYS, Config, DEFAULT_STARTUP_SYNC_DELAY_MS, SESSION_SYNC_NAMESPACE,
   readSettings, validateSessionSyncSettings,
 } from './settings.ts'
 import type { ConfigInput, SessionSyncSettings } from './settings.ts'
@@ -222,6 +227,10 @@ export class SessionSyncService extends Service {
 
   private timer: ReturnType<typeof setInterval> | undefined
   private inflight: Promise<void> | undefined
+  /** ISO-8601 start of the in-flight cycle, cleared when it settles. */
+  private cycleStartedAt: string | undefined
+  /** Per-session sync state shown by the sidebar row dot. */
+  private readonly sessionStates = new Map<string, SessionSyncState>()
   /** In-flight git-space cleanup pass; cycles skip their due check while one runs. */
   private cleanupInflight: Promise<number> | undefined
   /**
@@ -299,6 +308,9 @@ export class SessionSyncService extends Service {
     this.ctx.on('agent/pre-step', async ({ agent, messages, signal }, next): Promise<PreStepDecision> => {
       const decision = await next()
       if (decision.kind === 'reject' || signal.aborted) return decision
+      // The moment a turn starts the log is open, so the row reads「回合进行中」.
+      this.sessionStates.set(String(agent.session.id), 'unclosed')
+      this.persistSessionStates()
       await this.marksReady()
       const reviewed = withSwitchNotice(this.pendingSwitchNotices, agent, messages, decision)
       if (reviewed.consumed) {
@@ -306,6 +318,17 @@ export class SessionSyncService extends Service {
         await this.persistSwitchMarks()
       }
       return reviewed.decision
+    })
+    // A closed turn is no longer「进行中」but its events are not in the repo yet.
+    const anyCtx = this.ctx as unknown as {
+      on(name: string, listener: (payload: { agent?: { session?: { id?: unknown } } }) => void): void
+    }
+    anyCtx.on('agent/turn-stopping', ({ agent }) => {
+      const id = agent?.session?.id
+      if (id !== undefined) {
+        this.sessionStates.set(String(id), 'pending')
+        this.persistSessionStates()
+      }
     })
     // The Loader commits a live edit into the Config references without
     // remounting this plugin; the recomputed section re-arms the timers.
@@ -317,9 +340,15 @@ export class SessionSyncService extends Service {
     // timers are re-armed from the committed section — that is what makes
     // flipping the master switch in the settings page start automatic syncing
     // without a restart.
-    this.ctx.on('internal/config', function (this: Fiber, _raw: unknown, next: () => unknown): unknown {
+    this.ctx.on('internal/config', function (_owner: unknown, next: () => unknown): unknown {
       const candidate = next()
-      if (this !== fiber) return candidate
+      // The harness resolves every row's config through this waterfall without
+      // handing the listener its own fiber, so identify this plugin's section
+      // by shape: only a candidate whose keys all belong to this plugin's schema
+      // is covered by these cross-field rules.
+      if (candidate === null || typeof candidate !== 'object') return candidate
+      const keys = Object.keys(candidate as Record<string, unknown>)
+      if (keys.length === 0 || !keys.every(key => CONFIG_KEYS.has(key))) return candidate
       // The hook runs while the volatile references still hold the old values,
       // so the section this write produces is read from the candidate itself.
       const resolved = readSettings(Config(candidate as never))
@@ -370,6 +399,9 @@ export class SessionSyncService extends Service {
       configured: configuredSettings(settings),
       repoReady: this.repoReady,
       running: this.inflight !== undefined,
+      sessionStates: Object.fromEntries([...this.sessionStates].filter(([id]) => this.cachedSelection?.has(id) ?? false)),
+      selectedIds: [...(this.cachedSelection ?? [])].map(String),
+      ...this.cycleStartedAt !== undefined ? { cycleStartedAt: this.cycleStartedAt } : {},
       syncedCount: this.cachedSelection?.size ?? 0,
       pending: this.pendingWorkspaces.map(entry => ({ ...entry, sessionIds: [...entry.sessionIds] })),
       ...this.lastSyncAt !== undefined ? { lastSyncAt: this.lastSyncAt } : {},
@@ -437,6 +469,8 @@ export class SessionSyncService extends Service {
    */
   private activate(settings: SessionSyncSettings): void {
     this.reschedule(settings)
+    // Paint the sidebar dots from the last run's cache before the first cycle.
+    void this.loadSessionStates()
   }
 
   /** Re-arm the automatic timer from the current settings. */
@@ -445,6 +479,33 @@ export class SessionSyncService extends Service {
     this.timer = undefined
     if (!configuredSettings(settings)) return
     this.timer = setInterval(() => { this.launchIfIdle() }, settings.intervalMinutes * 60_000)
+  }
+
+  /** Path of the per-session state cache under the harness home. */
+  private sessionStatesPath(): string {
+    return join(this.home, 'session-states.json')
+  }
+
+  /** Read the cache written by the last run (missing file is not an error). */
+  private async loadSessionStates(): Promise<void> {
+    try {
+      const raw = JSON.parse(await readFile(this.sessionStatesPath(), 'utf8')) as { states?: Record<string, unknown> }
+      for (const [id, value] of Object.entries(raw.states ?? {})) {
+        if (value === 'synced' || value === 'pending' || value === 'unclosed' || value === 'error') {
+          this.sessionStates.set(id, value)
+        }
+      }
+    } catch {
+      // A missing or unreadable cache only costs the first paint; the next cycle rewrites it.
+    }
+  }
+
+  /** Persist the states so the next start paints before its first cycle. */
+  private persistSessionStates(): void {
+    const payload = JSON.stringify({ version: 1, states: Object.fromEntries(this.sessionStates) })
+    void mkdir(this.home, { recursive: true })
+      .then(() => writeFile(this.sessionStatesPath(), payload))
+      .catch(() => { /* a failed cache write must never break a cycle */ })
   }
 
   /** Path of this machine's selection mirror under the harness home. */
@@ -563,12 +624,12 @@ export class SessionSyncService extends Service {
   /** Titles read from the projection cache, keyed by session id (no log I/O). */
   private cachedTitles(headers: readonly import('@deepseek-ai/dsh-session').SessionHeader[]): Map<string, string> {
     const titles = new Map<string, string>()
-    const cache = this.ctx.get('sessionProjectionCache')
-    if (cache === undefined) return titles
+    const projections = this.ctx.get('sessionProjections')
+    if (projections === undefined) return titles
     for (const header of headers) {
-      const values = cache.cachedSnapshot(header, ['title'] as never)?.values as
-        | { title?: unknown }
-        | undefined
+      const values = projections.getProjectionsFromCache(header, ['title'] as never, {
+        acceptLowerFormatVersion: true,
+      })?.values as { title?: unknown } | undefined
       const title = values?.title
       if (typeof title === 'string' && title.length > 0) titles.set(String(header.id), title)
     }
@@ -808,11 +869,13 @@ export class SessionSyncService extends Service {
 
   /** Begin one cycle, tracking its promise and settlement. */
   private startCycle(): void {
+    this.cycleStartedAt = new Date().toISOString()
     const promise = this.cycle()
     this.inflight = promise
     void promise.finally(() => {
       /* v8 ignore next -- a new cycle cannot replace an unsettled in-flight promise: launch guards on it */
       if (this.inflight === promise) this.inflight = undefined
+      this.cycleStartedAt = undefined
       // A selection edit that arrived mid-cycle needs one more pass to publish.
       if (this.relaunchRequested) {
         this.relaunchRequested = false
@@ -866,6 +929,9 @@ export class SessionSyncService extends Service {
         conflicts: result.conflicts,
       }
       this.pendingWorkspaces = result.pending.map(entry => ({ ...entry, sessionIds: [...entry.sessionIds] }))
+      // The LAST completed cycle owns the per-session dots.
+      for (const [id, outcome] of Object.entries(result.sessionOutcomes)) this.sessionStates.set(id, outcome)
+      this.persistSessionStates()
       // The periodic cleanup rides on the successful cycle: the worktree is
       // clean and freshly pushed, so the rewrite starts from the remote state.
       const cleanupDropped = await this.cleanupIfDue(settings)
@@ -1016,16 +1082,39 @@ export class SessionSyncService extends Service {
   /** Projection-cache port; `undefined` when the composition mounts none. */
   private projectionCachePort(): SyncProjectionCache | undefined {
     const cache = this.ctx.get('sessionProjectionCache')
-    if (cache === undefined) return undefined
-    const persistence = this.ctx.sessionPersistence
+    // A 0.2.x-shaped cache exposes `coldSnapshot`; 0.3.0 replaced it with
+    // `write` and reads/writes through `sessionData` + `sessions`.
+    const legacy = cache as unknown as {
+      coldSnapshot?: (header: unknown, inherited: unknown, events: unknown) => void
+      write?: unknown
+    } | undefined
+    if (legacy !== undefined && typeof legacy.write !== 'function' && typeof legacy.coldSnapshot === 'function') {
+      const persistence = this.persistencePort()
+      return {
+        warm: async (id) => {
+          const stored = await persistence.inspect(id)
+          if (stored !== undefined) legacy.coldSnapshot!(stored.meta, stored.inheritedEventCount, [...stored.events])
+        },
+      }
+    }
+    const data = this.ctx.get('sessionData')
+    const sessions = this.ctx.get('sessions')
+    if (cache === undefined || data === undefined || sessions === undefined) return undefined
     return {
       warm: async (id) => {
-        const handle = await persistence.open(id, 'read')
+        // Live session: its data already owns the log; write from its state.
+        const live = sessions.get(id)
+        if (live !== undefined) {
+          await cache.write(live as never)
+          return
+        }
+        const opened: SessionData = await data.open(id, { mode: 'write' })
         try {
-          const { events } = await handle.read()
-          cache.coldSnapshot(handle.header, handle.inheritedEventCount, events)
+          const session = sessions.prepare(opened, { mode: 'restore' })
+          await opened.flush()
+          await cache.write(session)
         } finally {
-          await handle.close()
+          await opened.close()
         }
       },
     }

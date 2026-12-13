@@ -162,10 +162,18 @@ logs/            周期日志
 ## 环境要求
 
 - Node.js `^22.19 || >=24`
-- DeepSeek Harness `0.2.1-rc.3`（所有 `@deepseek-ai/*` 依赖均使用 npm 发布版本，不含本机 harness 链接）
-- 包声明的 peer 线：`@deepseek-ai/cordis ^4.0.5`、`@deepseek-ai/schemastery ^3.18.5`、`cordis-plugin-loader ^1.0.6`、`cordis-plugin-include ^1.0.10`
+- DeepSeek Harness `0.3.0-rc.1` 及以上（所有 `@deepseek-ai/*` 依赖均使用 npm 发布版本，不含本机 harness 链接）
+- 包声明的 peer 线：`@deepseek-ai/cordis ^4.2.0`、`@deepseek-ai/schemastery ^3.18.5`、`cordis-plugin-loader ^1.2.0`、`cordis-plugin-include ^1.2.0`、`react ^19.3.1`
 - PATH 中有 `git`，且同步远端需要 SSH key（host key 策略：`StrictHostKeyChecking=accept-new`）
 - 只有从源码构建时才需要 pnpm
+
+### 0.11.8 破坏性变更：跟随 harness `0.3.0-rc.1`
+
+- **依赖线与 `engines.dsh` 下限抬到 `^0.3.0-rc.1`**：26 个 `@deepseek-ai/dsh-*` peer / dev 依赖、`cordis` 4.2.0、`cordis-plugin-include` / `cordis-plugin-loader` 1.2.0、`react` / `react-dom` 19.3.1 全部对齐 npm 发布的 rc.1 线。仍停在 0.2.x 的 profile 会在安装时被拒。
+- **会话服务的接口换了。** 0.3.0 删除了 `sessions.create`：插件改为 `ctx.sessionData.create(SessionId, { cwd })` 建数据 → `append`/`flush` → `sessions.prepare(..., { mode: 'create' })` → `enter` → `announce`；导入侧恢复走 `sessionData.open(id, { mode: 'write' })` + `sessions.prepare(..., { mode: 'restore' })`。投影缓存读取 `coldSnapshot` 改为 `sessionProjections.getProjectionsFromCache`，`projectionCache.write` 改为通过 `sessionData` 打开再写。
+- **测试组合要跟上新服务形态**：`profile.overlays` → `overlayPaths`、`agent/pre-step` 载荷新增必填 `modelSelection`、JSONL 持久化的 `SessionHeader` 需要 `isSeeded` 字段。
+- **设置写入的跨字段校验换了识别方式**：0.3.0 的 `internal/config` 不再把所属 fiber 交给监听器（`this` 为 `undefined`），因此改为「候选配置的键全部属于本插件 schema 键集」时才校验；校验失败仍拒绝写入并保留上一份有效配置。
+- 361 项测试在 0.3.0-rc.1 上全绿。
 
 ### 0.10.0 破坏性变更：跟随 harness `0.2.1-rc.3`
 

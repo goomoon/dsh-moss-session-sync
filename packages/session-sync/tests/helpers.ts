@@ -299,6 +299,8 @@ export function statusView(overrides: Partial<SessionSyncStatusView> = {}): Sess
     configured: false,
     repoReady: false,
     running: false,
+    sessionStates: {},
+    selectedIds: [],
     syncedCount: 0,
     pending: [],
     lastRun: {

@@ -6,7 +6,6 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots'
 import { apply, inject, refreshIfLoaded } from '../src/client/index.ts'
 import { SyncSection } from '../src/client/SyncSection.tsx'
 import type { SyncSectionInjected } from '../src/client/SyncSection.tsx'
@@ -19,6 +18,9 @@ import type { SessionSyncDialogInjected } from '../src/client/SessionSyncDialog.
 import { FakeConfigForms, FakeLocale, FakeRemote, FakeSlots, selectionSession, selectionView } from './helpers.ts'
 
 afterEach(() => { vi.unstubAllGlobals() })
+
+/** The 0.3.0 package root no longer exports the client helper; the client entry does. */
+const resolveSlotLabel = (label: unknown): unknown => typeof label === 'function' ? (label as () => unknown)() : label
 
 /** One JSON answer for the plugin's own routes (the controller fetches on start). */
 function jsonResponse(body: unknown): unknown {
@@ -82,7 +84,7 @@ describe('session-sync apply', () => {
     expect(footer.component).toBe(SyncStatusFooter)
     expect(footer).toMatchObject({ id: 'moss-session-sync-status', order: 0 })
     const footerInjected = footer.inject!() as unknown as SyncStatusFooterInjected
-    expect(footerInjected.t('statusNormal')).toBe('会话同步正常')
+    expect(footerInjected.t('statusNormal')).toBe('同步正常')
     expect(footerInjected.controller).toBe(injected.controller)
     expect(footerInjected.hooks.snapshot).toBe(injected.controller.store)
   })
@@ -97,7 +99,7 @@ describe('session-sync apply', () => {
     expect(menu).toMatchObject({ id: 'moss-session-sync.toggle', order: 500 })
     const menuInjected = menu.inject!() as unknown as SessionSyncMenuItemInjected
     expect(menuInjected.t('menuSync')).toBe('同步会话')
-    expect(menuInjected.t('menuSyncing')).toBe('会话同步中')
+    expect(menuInjected.t('menuSyncing')).toBe('已纳入同步')
     // The menu reads the selection projection through a bound selector hook.
     expect(menuInjected.hooks.menu).toBe(
       (slots.entries('settings.section')[0]!.inject!() as unknown as SyncSectionInjected).controller.menu,

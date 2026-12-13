@@ -123,6 +123,11 @@ export const Config: z<ConfigInput, Config> = z.object({
   }).default({ enabled: false, periodHours: DEFAULT_CLEANUP_PERIOD_HOURS, keepCommits: DEFAULT_CLEANUP_KEEP_COMMITS }).volatile(),
 })
 
+/** Top-level keys {@link Config} declares; keep in sync with the schema above. */
+export const CONFIG_KEYS: ReadonlySet<string> = new Set([
+  'startupSyncDelayMs', 'enabled', 'remote', 'branch', 'intervalMinutes', 'cleanup',
+])
+
 /**
  * Read the settings section out of a resolved configuration.
  * @param config - the plugin's resolved Cordis config.

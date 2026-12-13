@@ -76,6 +76,9 @@ export interface SessionSyncSelectionView {
 }
 
 /** Read-only status view the settings page and the sidebar status dot render. */
+/** Per-session synchronization state surfaced to the sidebar row dot. */
+export type SessionSyncState = 'synced' | 'pending' | 'unclosed' | 'error'
+
 export interface SessionSyncStatusView {
   /** Settings hold an enabled plugin with a remote. */
   configured: boolean
@@ -83,6 +86,12 @@ export interface SessionSyncStatusView {
   repoReady: boolean
   /** A cycle is currently running. */
   running: boolean
+  /** ISO-8601 instant the running cycle started, for the elapsed suffix. */
+  cycleStartedAt?: string
+  /** Per-session export outcome of the LAST completed cycle, keyed by session id. */
+  sessionStates: Record<string, SessionSyncState>
+  /** Session ids this machine currently selects for synchronization. */
+  selectedIds: string[]
   /** Sessions this machine currently selects for synchronization. */
   syncedCount: number
   /** Repo workspaces whose selected sessions this machine could not place. */

@@ -242,6 +242,9 @@ export interface PendingWorkspace {
 }
 
 /** Outcome counters of one completed cycle. */
+/** Outcome the export pass reached for one session this cycle. */
+export type SyncRunResultState = 'synced' | 'unclosed' | 'error'
+
 export interface SyncRunResult {
   /** Sessions imported (created or extended) this cycle. */
   imported: number
@@ -273,6 +276,8 @@ export interface SyncRunResult {
   conflicts: string[]
   /** Contained per-session failure messages (never cycle-fatal). */
   errors: string[]
+  /** Export outcome of this cycle per session id (absent = not held / not exported). */
+  sessionOutcomes: Record<string, SyncRunResultState>
 }
 
 /** One cycle's selection decision: what this machine mirrors, publishes, and retires. */
@@ -1049,7 +1054,7 @@ async function sweepRetiredArtifacts(
 export async function runSyncCycle(deps: SyncEngineDeps): Promise<SyncRunResult> {
   const result: SyncRunResult = {
     imported: 0, importedIds: [], pushed: 0, archived: 0, deleted: 0, deletedUnselected: 0,
-    pending: [], adopted: [], dropped: [], conflicts: [], errors: [],
+    pending: [], adopted: [], dropped: [], conflicts: [], errors: [], sessionOutcomes: {},
   }
   const conflictPaths = new Set<string>()
   const recordConflict = (path: string): void => { conflictPaths.add(path) }
@@ -1235,6 +1240,7 @@ export async function runSyncCycle(deps: SyncEngineDeps): Promise<SyncRunResult>
     if (header === undefined) continue // not held here: nothing to export
     if (header.cwd === undefined) {
       result.errors.push(`export ${raw}: session header carries no cwd`)
+      result.sessionOutcomes[raw] = 'error'
       continue
     }
     const workspace = deps.workspaces === undefined
@@ -1242,6 +1248,7 @@ export async function runSyncCycle(deps: SyncEngineDeps): Promise<SyncRunResult>
       : await deps.workspaces.resolveByPath(header.cwd)
     if (workspace === undefined) {
       result.errors.push(`export ${raw}: session is not in any local workspace`)
+      result.sessionOutcomes[raw] = 'error'
       continue
     }
     const key = assignWorkspaceKey({
@@ -1262,6 +1269,7 @@ export async function runSyncCycle(deps: SyncEngineDeps): Promise<SyncRunResult>
       local = await deps.persistence.inspect(header.id)
     } catch (error) {
       result.errors.push(`export ${raw}: reading the local log failed (${messageOf(error)})`)
+      result.sessionOutcomes[raw] = 'error'
       continue
     }
     if (local === undefined) continue
@@ -1269,7 +1277,10 @@ export async function runSyncCycle(deps: SyncEngineDeps): Promise<SyncRunResult>
     // right now or crashed and awaiting the harness's interrupted-turn repair.
     // Publishing it would export a truncated snapshot that poisons the repo
     // and every importing machine. The closed log ships on a later cycle.
-    if (interruptedTurnClosers(local.events).length > 0) continue
+    if (interruptedTurnClosers(local.events).length > 0) {
+      result.sessionOutcomes[raw] = 'unclosed'
+      continue
+    }
     described.set(raw, { key, name: workspace.title, title: foldTitle(local.events), workspace })
 
     const manifest = serializeManifest({ key, name: workspace.title, updatedAt: nowIso })
@@ -1278,6 +1289,7 @@ export async function runSyncCycle(deps: SyncEngineDeps): Promise<SyncRunResult>
       manifestNames.set(key, workspace.title)
     }
     const pushed = await exportSession(deps, key, header, local, result, recordConflict)
+    result.sessionOutcomes[raw] = 'synced'
     if (pushed) {
       await recordTransfer(deps, key, header.id, {
         host, at: nowIso, direction: 'push', events: local.events.length, result: 'ok',

@@ -569,7 +569,7 @@ describe('SessionSyncService', () => {
       claimed: UserMessage[],
     ): Promise<PreStepDecision> => ctx.waterfall(
       'agent/pre-step',
-      { agent: fakeAgent(sessionId), messages: claimed, turn: 1, step: 1, signal: new AbortController().signal },
+      { agent: fakeAgent(sessionId), messages: claimed, turn: 1, step: 1, signal: new AbortController().signal, modelSelection: {} as never },
       async () => ({ kind: 'enter', messages: [...claimed] }),
     )
 
@@ -642,6 +642,7 @@ describe('SessionSyncService', () => {
         turn: 1,
         step: 1,
         signal: new AbortController().signal,
+        modelSelection: {} as never,
       },
       async () => ({ kind: 'enter', messages: [wakeClaim] }),
     )
@@ -674,6 +675,7 @@ describe('SessionSyncService', () => {
         turn: 1,
         step: 1,
         signal: new AbortController().signal,
+        modelSelection: {} as never,
       },
       async () => ({ kind: 'enter', messages: [userClaimed] }),
     )

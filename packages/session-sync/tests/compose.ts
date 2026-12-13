@@ -188,7 +188,7 @@ export async function composeSessionSync(options: ComposeOptions = {}): Promise<
     installAnchor: join(home, 'package.json'),
     cwd: home,
     home,
-    overlays: [],
+    overlayPaths: [],
     telemetryDisabledEnv: undefined,
   }
   const ctx = await boot('session-sync-spec', join(dir, 'cordis.yml'), readProfilePatches('session-sync-spec', profile), (child) => {
