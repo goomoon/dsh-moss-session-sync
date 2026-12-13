@@ -1,5 +1,8 @@
 node_modules/
 lib/
+# 编译产物随源码提交：允许跟踪 packages/session-sync/lib/（其余 lib/ 仍忽略）
+!packages/session-sync/lib/
+!packages/session-sync/lib/**
 coverage/
 *.tsbuildinfo
 .DS_Store
