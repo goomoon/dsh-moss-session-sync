@@ -1,4 +1,4 @@
-import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
+import { jsx as _jsx, jsxs as _jsxs, Fragment as _Fragment } from "react/jsx-runtime";
 /**
  * Sync status footer action: a compact status dot beside the sidebar
  * Settings trigger showing the session-sync health (normal / abnormal /
@@ -10,6 +10,7 @@ import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
 import { useEffect, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives';
+import { WorkspaceSyncActions } from "./WorkspaceSyncActions.js";
 import css from './SyncStatusFooter.module.css';
 /** Refresh cadence for the footer status dot. */
 const STATUS_REFRESH_MS = 15_000;
@@ -94,7 +95,7 @@ export function SyncStatusFooter({ wide, controller, useSnapshot, t, }) {
                 : t('footerNormal', { time: syncTime, count });
     // The tooltip rides the whole status segment (dot + text), not just the dot,
     // and a 300 ms delay beats the browser's ~700 ms native `title` by a lot.
-    return (_jsx(Tooltip, { label: tooltip, side: "top", align: "center", delayMs: 300, portal: true, children: _jsxs("button", { type: "button", className: clsx(css.status, !wide && css.rail), "aria-label": tooltip, children: [_jsx("span", { className: clsx(css.dot, css[health]), "aria-hidden": "true" }), wide && _jsx("span", { className: css.label, children: detail })] }) }));
+    return (_jsxs(_Fragment, { children: [_jsx(Tooltip, { label: tooltip, side: "top", align: "center", delayMs: 300, portal: true, children: _jsxs("button", { type: "button", className: clsx(css.status, !wide && css.rail), "aria-label": tooltip, children: [_jsx("span", { className: clsx(css.dot, css[health]), "aria-hidden": "true" }), wide && _jsx("span", { className: css.label, children: detail })] }) }), _jsx(WorkspaceSyncActions, { wide: wide, controller: controller, useSnapshot: useSnapshot, t: t })] }));
 }
 /** Whole seconds since an ISO instant, for the running-cycle suffix. */
 function secondsSince(iso) {

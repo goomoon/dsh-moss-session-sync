@@ -77,7 +77,7 @@ export interface SessionSyncSelectionView {
 
 /** Read-only status view the settings page and the sidebar status dot render. */
 /** Per-session synchronization state surfaced to the sidebar row dot. */
-export type SessionSyncState = 'synced' | 'pending' | 'unclosed' | 'error'
+export type SessionSyncState = 'synced' | 'pending' | 'unclosed' | 'error' | 'conflict' | 'awaiting-images'
 
 export interface SessionSyncStatusView {
   /** Settings hold an enabled plugin with a remote. */
@@ -106,7 +106,13 @@ export interface SessionSyncStatusView {
   lastRun: {
     imported: number
     pushed: number
-    archived: number
+    /** Permanent deletion tombstones known after the cycle. */
+    tombstones: number
+    /** Local sessions deleted after their tombstones were applied. */
+    localDeleted: number
+    /** Local sessions waiting for the user to close them before deletion. */
+    localDeletePending: number
+    /** Tombstoned sessions' repo artifacts removed by the cycle. */
     deleted: number
     /** Repo artifacts the cycle retired because the selection no longer covers them. */
     deletedUnselected: number
@@ -122,6 +128,63 @@ export interface SessionSyncStatusView {
   cleanupError?: string
   /** ISO-8601 instant the last cleanup failure occurred, when one did. */
   cleanupErrorAt?: string
+}
+
+/** Latest turn of one side of a conflict, for the two-column dialog. */
+export interface SessionSyncConflictTurnView {
+  turn: number
+  startedAt?: string
+  endedAt?: string
+  userText: string
+  assistantText: string
+  imageCount: number
+  outcome?: string
+}
+
+export interface SessionSyncConflictSideView {
+  events: number
+  latestTurn?: SessionSyncConflictTurnView
+}
+
+/** Response of `GET /moss-session-sync/sessions/<id>/conflict`. */
+export interface SessionSyncConflictView {
+  id: string
+  key: string
+  title: string
+  /** Whether the session currently has a running agent on this machine. */
+  running: boolean
+  localFingerprint: string
+  remoteFingerprint: string
+  local: SessionSyncConflictSideView
+  remote: SessionSyncConflictSideView
+}
+
+/** A local image that still needs the user's original/placeholder choice before pushing. */
+export interface SessionSyncPendingImageView {
+  attachmentId: string
+  name?: string
+  mediaType: string
+  bytes: number
+  /** Size of the generated placeholder image. */
+  placeholderBytes: number
+  width: number
+  height: number
+  sessionIds: string[]
+  /** Whether the original image bytes are available locally or in the repo. */
+  originalAvailable: boolean
+}
+
+/** One session that still has images awaiting an original/placeholder choice. */
+export interface SessionSyncPendingImageSessionView {
+  sessionId: string
+  /** Session title when the log carries one; the client falls back to the id. */
+  title: string
+  images: SessionSyncPendingImageView[]
+}
+
+/** Response of `GET /moss-session-sync/attachments/pending`. */
+export interface SessionSyncAttachmentsView {
+  sessions: SessionSyncPendingImageSessionView[]
 }
 
 /** Response of `GET /moss-session-sync/settings`. */
@@ -142,6 +205,28 @@ export interface SessionSyncLogsView {
 export interface SessionSyncRecordsView {
   /** That session's synchronization records, newest first. */
   records: SessionSyncRecord[]
+}
+
+/** Result of removing a session from sync or deleting it as a standard local action. */
+export interface SessionSyncSessionActionView {
+  /** The session id the action addressed. */
+  id: string
+  /** Which action ran. */
+  action: 'remove-sync' | 'delete-session'
+  /** Whether the session left this machine's shared sync selection. */
+  removed: boolean
+  /** Whether the local session is no longer held by this machine. */
+  deleted: boolean
+  /** Whether a local session was actually removed by this action or its cycle. */
+  localDeleted: boolean
+  /** Whether local deletion is waiting for the session to be closed. */
+  localDeletePending: boolean
+  /** Whether the shared cleanup still needs a successful sync (offline, no remote, or failure). */
+  pendingRemote: boolean
+  /** Why a local deletion was deferred, when it was. */
+  localDeferredReason?: 'session-open' | 'session-running'
+  /** Whether a permanent deletion tombstone was written locally. */
+  tombstoneWritten: boolean
 }
 
 /** Response of a rejected settings write or session action. */

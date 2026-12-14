@@ -26,9 +26,13 @@ export interface SyncLogEntry {
   imported?: number
   /** Sessions whose repo artifact the completed cycle updated (success). */
   pushed?: number
-  /** Sessions the completed cycle marked archived (success). */
-  archived?: number
-  /** Archived repo artifacts the completed cycle deleted (success). */
+  /** Permanent deletion tombstones known after the cycle (success). */
+  tombstones?: number
+  /** Local sessions deleted after their tombstones were applied (success). */
+  localDeleted?: number
+  /** Local sessions waiting for the user to close before deletion (success). */
+  localDeletePending?: number
+  /** Tombstoned sessions' repo artifacts deleted by the completed cycle (success). */
   deleted?: number
   /** Repo artifacts the completed cycle retired because the selection dropped them (success). */
   deletedUnselected?: number

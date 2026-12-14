@@ -145,7 +145,7 @@ describe('session-sync apply', () => {
     expect(after.slots.entries('settings.section')).toHaveLength(1)
     expect(after.slots.entries('sidebar.footer.action')).toHaveLength(1)
     expect(after.slots.entries('sidebar.workspaces.session.menu.item')).toHaveLength(1)
-    expect(after.slots.entries('shell.overlay')).toHaveLength(1)
+    expect(after.slots.entries('shell.overlay')).toHaveLength(4)
   })
 
   it('reads the status and the selection once at client start, before any page is opened', async () => {

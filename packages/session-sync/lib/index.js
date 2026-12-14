@@ -51,18 +51,20 @@
  */
 import { Service } from '@deepseek-ai/cordis';
 import { SessionId } from '@deepseek-ai/dsh-session';
-import { mkdir, readFile, readdir, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths';
-import { runSyncCycle } from "./engine.js";
-import { SESSION_ID_PATTERN, parseLocalSelection, parseRecords, parseSelection, parseState, recordsRepoPath, selectionRepoPath, serializeLocalSelection, serializeState, } from "./format.js";
+import { attachmentOriginalAvailable, compareLogs, foldTitle, pendingAttachmentConfirmation, runSyncCycle, } from "./engine.js";
+import { PENDING_DELETIONS_NAME, SESSION_ID_PATTERN, deletionsRepoPath, mergeDeletions, parseDeletions, parseLocalSelection, parsePortableSession, parseRecords, parseSelection, parseState, recordsRepoPath, selectionRepoPath, serializeDeletions, serializeLocalSelection, serializeState, sessionRepoPath, } from "./format.js";
 import { buildSelectionView } from "./selection.js";
 import { GitRepository } from "./git.js";
 import { SyncLog } from "./log.js";
 import { CONFIG_KEYS, Config, SESSION_SYNC_NAMESPACE, readSettings, validateSessionSyncSettings, } from "./settings.js";
 import { withSwitchNotice } from "./switch-notice.js";
 import { registerSessionSyncRoutes } from "./routes.js";
+import { readSessionConflict, resolveSessionConflict, ConflictBlockedError } from "./conflict.js";
+import { attachmentRepoPath, installLocalAttachmentObject, parseAttachmentDecisions, DECISIONS_PATH, PLACEHOLDER_PNG, } from "./attachments.js";
 export { Config, DEFAULT_BRANCH, DEFAULT_CLEANUP_KEEP_COMMITS, DEFAULT_CLEANUP_PERIOD_HOURS, DEFAULT_INTERVAL_MINUTES, DEFAULT_STARTUP_SYNC_DELAY_MS, SESSION_SYNC_NAMESPACE, readSettings, validateSessionSyncSettings, } from "./settings.js";
 export { assignWorkspaceKey, compareLogs, decideSelectionSync, foldTitle, runSyncCycle } from "./engine.js";
 export { buildSelectionView } from "./selection.js";
@@ -79,9 +81,13 @@ function messageOf(error) {
         return String(error);
     return error.message;
 }
-/** Whether a settings value holds an enabled plugin with a remote. */
-function configuredSettings(settings) {
-    return settings.enabled && settings.remote.trim().length > 0;
+/** Whether the settings hold a remote this machine can synchronize with; manual actions only need this. */
+function hasRemote(settings) {
+    return settings.remote.trim().length > 0;
+}
+/** Whether automatic synchronization is armed (the switch is on and a remote exists). */
+function autoSyncArmed(settings) {
+    return settings.enabled && hasRemote(settings);
 }
 /**
  * Validate one session id from a web request before it reaches a file path.
@@ -145,7 +151,8 @@ export class SessionSyncService extends Service {
     lastError;
     lastErrorAt;
     lastRun = {
-        imported: 0, pushed: 0, archived: 0, deleted: 0, deletedUnselected: 0, adopted: 0, dropped: 0, conflicts: [],
+        imported: 0, pushed: 0, tombstones: 0, localDeleted: 0, localDeletePending: 0,
+        deleted: 0, deletedUnselected: 0, adopted: 0, dropped: 0, conflicts: [],
     };
     /** Repo workspaces whose selected sessions the last cycle could not place. */
     pendingWorkspaces = [];
@@ -173,6 +180,10 @@ export class SessionSyncService extends Service {
     marksLoaded;
     /** Serialized marks persistence so concurrent writes cannot interleave. */
     marksWrite = Promise.resolve();
+    /** Image choices collected from the confirmation dialog for the next cycle. */
+    pendingAttachmentDecisions = { version: 1, images: {} };
+    /** Image refs listed by the last pending-images call, used to guard preview reads. */
+    previewableAttachments = new Map();
     /** @param ctx - plugin context. */
     constructor(ctx, config) {
         super(ctx, 'sessionSync');
@@ -262,7 +273,7 @@ export class SessionSyncService extends Service {
             });
             this.activate(this.getSettings());
             const startup = setTimeout(() => {
-                if (configuredSettings(this.getSettings()))
+                if (autoSyncArmed(this.getSettings()))
                     this.launchIfIdle();
             }, this.config.startupSyncDelayMs);
             return () => {
@@ -291,7 +302,7 @@ export class SessionSyncService extends Service {
     status() {
         const settings = this.getSettings();
         return {
-            configured: configuredSettings(settings),
+            configured: hasRemote(settings),
             repoReady: this.repoReady,
             running: this.inflight !== undefined,
             sessionStates: Object.fromEntries([...this.sessionStates].filter(([id]) => this.cachedSelection?.has(id) ?? false)),
@@ -322,9 +333,16 @@ export class SessionSyncService extends Service {
      * instead of running.
      * @returns the status view after the cycle settles.
      */
-    async syncNow() {
-        if (!configuredSettings(this.getSettings())) {
-            this.lastError = 'session sync is disabled or has no configured remote';
+    async syncNow(imageDecisions) {
+        if (imageDecisions !== undefined) {
+            for (const [id, mode] of Object.entries(imageDecisions)) {
+                if (mode === 'original' || mode === 'placeholder') {
+                    this.pendingAttachmentDecisions.images[id] = { mode };
+                }
+            }
+        }
+        if (!hasRemote(this.getSettings())) {
+            this.lastError = 'session sync has no configured remote';
             this.lastErrorAt = new Date().toISOString();
             await this.logEntry({ time: this.lastErrorAt, kind: 'failure', error: this.lastError });
             return this.status();
@@ -334,14 +352,208 @@ export class SessionSyncService extends Service {
         return this.status();
     }
     /**
+     * Read one selected session's local/cloud conflict preview.
+     * @param id - session id (web API surface).
+     */
+    async conflict(id) {
+        if (this.inflight !== undefined)
+            await this.inflight;
+        const key = await this.sessionKey(id);
+        if (key === undefined)
+            throw new ConflictBlockedError('该会话不在当前同步选择中');
+        return readSessionConflict(this.engineDeps(), key, SessionId(id));
+    }
+    /**
+     * Resolve one session conflict by keeping the whole local or cloud version.
+     * @param id - session id (web API surface).
+     * @param input - chosen side and the fingerprints of the previewed versions.
+     */
+    async resolveConflict(id, input) {
+        if (this.inflight !== undefined)
+            await this.inflight;
+        const key = await this.sessionKey(id);
+        if (key === undefined)
+            throw new ConflictBlockedError('该会话不在当前同步选择中');
+        const result = await resolveSessionConflict(this.engineDeps(), {
+            key, id: SessionId(id), choice: input.choice,
+            localFingerprint: input.localFingerprint, remoteFingerprint: input.remoteFingerprint,
+        });
+        this.sessionStates.set(id, 'synced');
+        this.lastRun = {
+            ...this.lastRun,
+            conflicts: this.lastRun.conflicts.filter(path => !path.includes(id)),
+        };
+        this.persistSessionStates();
+        return result;
+    }
+    /**
+     * Images carried by selected local sessions that still have no recorded
+     * original/placeholder decision. They are shown before a manual sync.
+     */
+    async pendingImages() {
+        if (this.inflight !== undefined)
+            await this.inflight;
+        const ids = [...await this.selectionIds()];
+        const entries = await this.readRepoSelection();
+        const entryById = new Map(entries.map(entry => [String(entry.id), entry]));
+        const repoText = await this.repoFilesystem().readRepoFile(DECISIONS_PATH);
+        const decisions = parseAttachmentDecisions(repoText);
+        const deps = this.engineDeps();
+        const groups = new Map();
+        const sessionIdsByImage = new Map();
+        const previewable = new Map();
+        for (const id of ids) {
+            let events;
+            try {
+                const handle = await this.ctx.sessionPersistence.open(SessionId(id), 'read');
+                try {
+                    events = (await handle.read()).events;
+                }
+                finally {
+                    await handle.close();
+                }
+            }
+            catch {
+                continue;
+            }
+            const entry = entryById.get(id);
+            const key = entry?.key;
+            if (key === undefined)
+                continue;
+            const remoteText = await this.repoFilesystem().readRepoFile(sessionRepoPath(key, SessionId(id)));
+            if (remoteText !== undefined) {
+                try {
+                    const relation = compareLogs(events, parsePortableSession(remoteText, key).events);
+                    // A cloud version that already equals or extends local needs no push.
+                    // Divergent sessions are included as well: resolving a conflict to
+                    // the local side re-uses these choices, and a missing decision must
+                    // never be silently defaulted during resolution.
+                    if (relation === 'equal' || relation === 'local-prefix')
+                        continue;
+                }
+                catch {
+                    // An unparsable remote artifact is treated as export-needed.
+                }
+            }
+            const refs = await pendingAttachmentConfirmation(deps, events, decisions);
+            if (refs.length === 0)
+                continue;
+            const images = [];
+            for (const ref of refs) {
+                previewable.set(ref.attachmentId, ref);
+                const originalAvailable = await attachmentOriginalAvailable(deps, ref);
+                const image = {
+                    attachmentId: ref.attachmentId,
+                    ...ref.name !== undefined ? { name: ref.name } : {},
+                    mediaType: ref.mediaType,
+                    bytes: ref.bytes,
+                    placeholderBytes: PLACEHOLDER_PNG.byteLength,
+                    width: ref.width,
+                    height: ref.height,
+                    originalAvailable,
+                    sessionIds: [],
+                };
+                images.push(image);
+                const owners = sessionIdsByImage.get(ref.attachmentId) ?? [];
+                if (!owners.includes(id))
+                    owners.push(id);
+                sessionIdsByImage.set(ref.attachmentId, owners);
+            }
+            groups.set(id, {
+                sessionId: id,
+                title: foldTitle(events) || entry?.title || '',
+                images,
+            });
+        }
+        for (const group of groups.values()) {
+            for (const image of group.images)
+                image.sessionIds = [...(sessionIdsByImage.get(image.attachmentId) ?? [group.sessionId])];
+        }
+        this.previewableAttachments = previewable;
+        // A pending-image session must not look green. Conflict keeps priority and
+        // other confirmed sessions are left to the next cycle's outcome.
+        for (const [id] of groups) {
+            if (this.sessionStates.get(id) !== 'conflict')
+                this.sessionStates.set(id, 'awaiting-images');
+        }
+        for (const [id, state] of this.sessionStates) {
+            if (state === 'awaiting-images' && !groups.has(id) && ids.includes(id)) {
+                this.sessionStates.set(id, 'pending');
+            }
+        }
+        this.persistSessionStates();
+        return { sessions: [...groups.values()] };
+    }
+    /**
+     * Read a preview image for the attachment-confirmation dialog. Only images
+     * listed by the most recent pending-images call are readable.
+     * @param id - original attachment id.
+     * @param variant - original bytes or the bundled placeholder image.
+     * @returns image bytes and media type, or `undefined` when not permitted.
+     */
+    async attachmentPreview(id, variant) {
+        if (this.inflight !== undefined)
+            await this.inflight;
+        const ref = this.previewableAttachments.get(id);
+        if (ref === undefined)
+            return undefined;
+        if (variant === 'placeholder')
+            return { bytes: PLACEHOLDER_PNG, mediaType: 'image/png' };
+        const fs = this.repoFilesystem();
+        const local = await fs.readLocalAttachment(id);
+        const bytes = local ?? await fs.readRepoBytes(attachmentRepoPath(id));
+        if (bytes === undefined)
+            return undefined;
+        return { bytes, mediaType: ref.mediaType };
+    }
+    /** Repo key for one selected session id. */
+    async sessionKey(id) {
+        const entries = await this.readRepoSelection();
+        return entries.find(entry => String(entry.id) === id)?.key;
+    }
+    /** Build the engine dependency bundle shared by cycles and conflict resolution. */
+    engineDeps() {
+        const settings = this.getSettings();
+        const repository = new GitRepository(this.repoDir());
+        const workspacePort = this.workspacePort();
+        const projectionCachePort = this.projectionCachePort();
+        return {
+            settings,
+            persistence: this.persistencePort(),
+            ...workspacePort === undefined ? {} : { workspaces: workspacePort },
+            ...projectionCachePort === undefined ? {} : { projectionCache: projectionCachePort },
+            fs: this.repoFilesystem(),
+            git: {
+                ensure: () => repository.ensure(settings.remote, settings.branch),
+                fetch: () => repository.fetch(settings.branch),
+                resetHard: () => repository.resetHard(),
+                addAll: () => repository.addAll(),
+                commit: message => repository.commit(message),
+                push: () => repository.push(settings.branch),
+            },
+            logger: this.ctx.logger,
+            isSessionRunning: id => this.isSessionRunning(id),
+        };
+    }
+    /** Whether the agent for one session is currently running a turn. */
+    isSessionRunning(id) {
+        try {
+            const agents = this.ctx.get('agents');
+            return agents?.get?.(id)?.status === 'running';
+        }
+        catch {
+            return false;
+        }
+    }
+    /**
      * Run one git-space cleanup pass on demand, answering the fresh status
      * view. A sync cycle in flight is awaited first (both drive the same
      * worktree); an unconfigured plugin records the reason instead of running.
      * @returns the status view after the pass settles.
      */
     async cleanupNow() {
-        if (!configuredSettings(this.getSettings())) {
-            this.cleanupError = 'session sync is disabled or has no configured remote';
+        if (!hasRemote(this.getSettings())) {
+            this.cleanupError = 'session sync has no configured remote';
             this.cleanupErrorAt = new Date().toISOString();
             await this.logEntry({ time: this.cleanupErrorAt, kind: 'failure', error: `git-space cleanup failed: ${this.cleanupError}` });
             return this.status();
@@ -368,7 +580,7 @@ export class SessionSyncService extends Service {
     reschedule(settings) {
         clearInterval(this.timer);
         this.timer = undefined;
-        if (!configuredSettings(settings))
+        if (!autoSyncArmed(settings))
             return;
         this.timer = setInterval(() => { this.launchIfIdle(); }, settings.intervalMinutes * 60_000);
     }
@@ -381,13 +593,64 @@ export class SessionSyncService extends Service {
         try {
             const raw = JSON.parse(await readFile(this.sessionStatesPath(), 'utf8'));
             for (const [id, value] of Object.entries(raw.states ?? {})) {
-                if (value === 'synced' || value === 'pending' || value === 'unclosed' || value === 'error') {
+                if (value === 'synced' || value === 'pending' || value === 'unclosed' || value === 'error'
+                    || value === 'conflict' || value === 'awaiting-images') {
                     this.sessionStates.set(id, value);
                 }
             }
         }
         catch {
             // A missing or unreadable cache only costs the first paint; the next cycle rewrites it.
+        }
+        await this.refreshConflictStates();
+    }
+    /**
+     * Paint conflicts that already exist in the repo (for example after an
+     * upgrade, or when another machine pushed while this one was closed) before
+     * the next synchronization cycle runs.
+     */
+    async refreshConflictStates() {
+        try {
+            const entries = await this.readRepoSelection();
+            if (entries.length === 0)
+                return;
+            const root = join(this.repoDir(), 'conflicts');
+            let changed = false;
+            for (const entry of entries) {
+                const id = String(entry.id);
+                const files = await readdir(join(root, entry.key)).catch(() => []);
+                const hasCopy = files.some(name => name.startsWith(`${id}-`) && name.endsWith('.jsonl'));
+                const wasConflict = this.sessionStates.get(id) === 'conflict';
+                if (!hasCopy && !wasConflict)
+                    continue;
+                // A conflict copy alone is not proof of a conflict: the logs may have
+                // converged since it was written. Re-compare before painting the state.
+                const local = await this.persistencePort().inspect(SessionId(id));
+                const remoteText = await this.repoFilesystem().readRepoFile(sessionRepoPath(entry.key, SessionId(id)));
+                let relation;
+                if (local !== undefined && remoteText !== undefined) {
+                    try {
+                        const remote = parsePortableSession(remoteText, local.meta.cwd ?? '');
+                        relation = compareLogs(local.events, remote.events);
+                    }
+                    catch {
+                        relation = undefined;
+                    }
+                }
+                if (relation === 'divergent') {
+                    this.sessionStates.set(id, 'conflict');
+                    changed = true;
+                }
+                else if (wasConflict) {
+                    this.sessionStates.set(id, relation === 'equal' ? 'synced' : 'pending');
+                    changed = true;
+                }
+            }
+            if (changed)
+                this.persistSessionStates();
+        }
+        catch {
+            // Conflict state refresh is best-effort; the next cycle recomputes it.
         }
     }
     /** Persist the states so the next start paints before its first cycle. */
@@ -405,6 +668,10 @@ export class SessionSyncService extends Service {
     statePath() {
         return join(this.home, 'state.json');
     }
+    /** Path of this machine's not-yet-pushed deletion queue. */
+    pendingDeletionsPath() {
+        return join(this.home, PENDING_DELETIONS_NAME);
+    }
     /** Write one machine-local file, serializing concurrent writes (fail-soft). */
     writeLocal(path, text) {
         this.localWrite = this.localWrite.then(async () => {
@@ -418,6 +685,32 @@ export class SessionSyncService extends Service {
             }
         });
         return this.localWrite;
+    }
+    /** Write one machine-local file and surface failures to the caller (used for tombstones). */
+    writeLocalStrict(path, text) {
+        const operation = this.localWrite.then(async () => {
+            await mkdir(dirname(path), { recursive: true });
+            await writeFile(path, text, 'utf8');
+        });
+        this.localWrite = operation.catch(() => { });
+        return operation;
+    }
+    /** Read this machine's unsynced deletion tombstones. A corrupt queue is an error, not empty. */
+    async readPendingDeletions() {
+        let text;
+        try {
+            text = await readFile(this.pendingDeletionsPath(), 'utf8');
+        }
+        catch (error) {
+            if (error.code === 'ENOENT')
+                return [];
+            throw error;
+        }
+        return parseDeletions(text);
+    }
+    /** Persist this machine's unsynced deletion tombstones. */
+    writePendingDeletions(entries) {
+        return this.writeLocalStrict(this.pendingDeletionsPath(), serializeDeletions(entries));
     }
     /** Read one machine-local JSON file; a missing file is the ordinary fresh state. */
     async readLocal(path, parse) {
@@ -577,6 +870,9 @@ export class SessionSyncService extends Service {
      */
     async selectSession(id) {
         const sessionId = requireSessionId(id);
+        if (await this.isTombstoned(sessionId)) {
+            throw new Error(`session-sync: session '${id}' was permanently deleted and cannot be synchronized again`);
+        }
         if (await this.ctx.sessionPersistence.stat(sessionId) === undefined) {
             throw new Error(`session-sync: this machine does not hold session '${id}'`);
         }
@@ -584,10 +880,17 @@ export class SessionSyncService extends Service {
         if (!ids.has(String(sessionId))) {
             ids.add(String(sessionId));
             await this.persistSelection(ids);
-            if (configuredSettings(this.getSettings()))
+            if (hasRemote(this.getSettings()))
                 this.requestCycle();
         }
         return this.selection();
+    }
+    /** Whether a permanent deletion tombstone (repo or local queue) forbids this id. */
+    async isTombstoned(id) {
+        const repoText = await this.repoFilesystem().readRepoFile(deletionsRepoPath());
+        const repoEntries = repoText === undefined ? [] : parseDeletions(repoText);
+        const pending = await this.readPendingDeletions();
+        return mergeDeletions(repoEntries, pending).some(entry => String(entry.id) === String(id));
     }
     /**
      * Close synchronization for one session. It leaves the shared selection, so
@@ -601,10 +904,158 @@ export class SessionSyncService extends Service {
         if (ids.has(String(sessionId))) {
             ids.delete(String(sessionId));
             await this.persistSelection(ids);
-            if (configuredSettings(this.getSettings()))
+            if (hasRemote(this.getSettings()))
                 this.requestCycle();
         }
         return this.selection();
+    }
+    /**
+     * Remove one selected session from the shared synchronization collection.
+     * The local conversation is kept; the shared snapshot removal teaches every
+     * machine to drop the session from its own sync set, and the next cycles
+     * clean the repo artifacts, records, conflicts, and exclusive attachments.
+     * @param id - the session id from the row menu or selection tree.
+     * @returns the action result, including whether the shared cleanup is pending.
+     */
+    async removeFromSync(id) {
+        const sessionId = requireSessionId(id);
+        const localIds = await this.selectionIds();
+        const entries = await this.readRepoSelection();
+        const selected = localIds.has(String(sessionId))
+            || entries.some(entry => String(entry.id) === String(sessionId));
+        if (!selected) {
+            throw new Error('session-sync: this session is not in the synchronization collection');
+        }
+        const ids = new Set(localIds);
+        if (ids.delete(String(sessionId)))
+            await this.persistSelection(ids);
+        if (hasRemote(this.getSettings())) {
+            this.requestCycle();
+            await this.waitForCycles();
+        }
+        const remaining = await this.readRepoSelection();
+        const pendingRemote = !hasRemote(this.getSettings())
+            || remaining.some(entry => String(entry.id) === String(sessionId));
+        return {
+            id: String(sessionId),
+            action: 'remove-sync',
+            removed: true,
+            deleted: false,
+            localDeleted: false,
+            localDeletePending: false,
+            pendingRemote,
+            tombstoneWritten: false,
+        };
+    }
+    /**
+     * Standard delete-session action. It always writes a durable tombstone, so a
+     * session that is not currently in sync can still be deleted on another
+     * machine whose sync set was stale. If the session is selected, it also
+     * leaves the shared selection and lets the next cycle clean the repo; the
+     * local session is deleted now when safe, or after it is closed.
+     * @param id - the session id from the row menu or selection tree.
+     * @returns the action result and any deferred-deletion reason.
+     */
+    async deleteSession(id) {
+        const sessionId = requireSessionId(id);
+        const entries = await this.readRepoSelection();
+        const localIds = await this.selectionIds();
+        const entry = entries.find(candidate => String(candidate.id) === String(sessionId));
+        const selected = localIds.has(String(sessionId)) || entry !== undefined;
+        const headers = (await this.ctx.sessionPersistence.list()).map(snapshot => snapshot.header);
+        const header = headers.find(candidate => String(candidate.id) === String(sessionId));
+        const title = header === undefined ? entry?.title : this.cachedTitles([header]).get(String(sessionId)) ?? entry?.title;
+        const existed = await this.hasLocalSession(sessionId);
+        const pending = mergeDeletions(await this.readPendingDeletions(), [{
+                id: sessionId,
+                deletedAt: new Date().toISOString(),
+                deletedBy: hostname(),
+                ...(entry === undefined ? {} : { workspaceKey: entry.key, workspaceName: entry.workspaceName }),
+                ...(title === undefined ? {} : { title }),
+            }]);
+        await this.writePendingDeletions(pending);
+        const ids = new Set(localIds);
+        if (ids.delete(String(sessionId)))
+            await this.persistSelection(ids);
+        // Let an already-running cycle finish before touching the local directory;
+        // then trigger one that sees the new tombstone.
+        await this.waitForCycles();
+        let deferredReason;
+        const local = await this.deleteLocalSessionSafely(sessionId);
+        if (!local.done)
+            deferredReason = local.reason;
+        if (hasRemote(this.getSettings())) {
+            this.requestCycle();
+            await this.waitForCycles();
+        }
+        const localPresent = await this.hasLocalSession(sessionId);
+        if (localPresent && deferredReason === undefined) {
+            deferredReason = this.ctx.get('sessions')?.get(sessionId) !== undefined
+                ? 'session-open'
+                : 'session-running';
+        }
+        const pendingAfter = await this.readPendingDeletions();
+        const stillPendingRemote = pendingAfter.some(candidate => String(candidate.id) === String(sessionId));
+        return {
+            id: String(sessionId),
+            action: 'delete-session',
+            removed: selected,
+            deleted: !localPresent,
+            localDeleted: existed && !localPresent,
+            localDeletePending: localPresent,
+            pendingRemote: stillPendingRemote || !hasRemote(this.getSettings()),
+            ...(deferredReason === undefined ? {} : { localDeferredReason: deferredReason }),
+            tombstoneWritten: true,
+        };
+    }
+    /** Whether this machine still stores a session with this id. */
+    async hasLocalSession(id) {
+        try {
+            return await this.ctx.sessionPersistence.stat(id) !== undefined;
+        }
+        catch {
+            // An unreadable session is treated as present so the UI never claims a
+            // deletion that could not be verified.
+            return true;
+        }
+    }
+    /**
+     * Delete one local session directory when it is neither open nor running.
+     * @returns done=true when the session is gone, else the reason it was deferred.
+     */
+    async deleteLocalSessionSafely(id) {
+        if (this.ctx.get('sessions')?.get(id) !== undefined)
+            return { done: false, reason: 'session-open' };
+        if (this.isSessionRunning(id))
+            return { done: false, reason: 'session-running' };
+        const outcome = await this.persistencePort().deleteSession?.(id);
+        if (outcome === 'deleted' || outcome === 'absent')
+            return { done: true };
+        return {
+            done: false,
+            reason: this.ctx.get('sessions')?.get(id) !== undefined ? 'session-open' : 'session-running',
+        };
+    }
+    /** Wait for cycles already launched (including a relaunch from a selection edit). */
+    async waitForCycles() {
+        for (let attempt = 0; attempt < 20; attempt += 1) {
+            const cycle = this.inflight;
+            if (cycle === undefined) {
+                if (this.relaunchRequested) {
+                    this.launchIfIdle();
+                    await new Promise(resolve => setTimeout(resolve, 0));
+                    continue;
+                }
+                return;
+            }
+            try {
+                await cycle;
+            }
+            catch {
+                // The cycle records its own failure in the status view.
+            }
+            await new Promise(resolve => setTimeout(resolve, 0));
+        }
     }
     /**
      * One session's synchronization records for the row menu's dialog.
@@ -779,31 +1230,15 @@ export class SessionSyncService extends Service {
     async cycle() {
         const settings = this.getSettings();
         /* v8 ignore next 2 -- every launch path checks the settings first; the guard backs launchIfIdle against misuse */
-        if (!configuredSettings(settings))
+        if (!hasRemote(settings))
             return;
         const startedAt = Date.now();
         await this.logEntry({ time: new Date().toISOString(), kind: 'start' });
+        const deps = this.engineDeps();
         const repository = new GitRepository(this.repoDir());
-        const workspacePort = this.workspacePort();
-        const projectionCachePort = this.projectionCachePort();
-        const deps = {
-            settings,
-            persistence: this.persistencePort(),
-            ...workspacePort === undefined ? {} : { workspaces: workspacePort },
-            ...projectionCachePort === undefined ? {} : { projectionCache: projectionCachePort },
-            fs: this.repoFilesystem(),
-            git: {
-                ensure: () => repository.ensure(settings.remote, settings.branch),
-                fetch: () => repository.fetch(settings.branch),
-                resetHard: () => repository.resetHard(),
-                addAll: () => repository.addAll(),
-                commit: message => repository.commit(message),
-                push: () => repository.push(settings.branch),
-            },
-            logger: this.ctx.logger,
-        };
         try {
-            const result = await runSyncCycle(deps);
+            const result = await runSyncCycle(deps, { attachmentDecisions: this.pendingAttachmentDecisions });
+            this.pendingAttachmentDecisions = { version: 1, images: {} };
             const finishedAt = new Date().toISOString();
             this.repoReady = true;
             this.lastSyncAt = finishedAt;
@@ -812,7 +1247,9 @@ export class SessionSyncService extends Service {
             this.lastRun = {
                 imported: result.imported,
                 pushed: result.pushed,
-                archived: result.archived,
+                tombstones: result.tombstones,
+                localDeleted: result.localDeleted,
+                localDeletePending: result.localDeletePending,
                 deleted: result.deleted,
                 deletedUnselected: result.deletedUnselected,
                 adopted: result.adopted.length,
@@ -833,7 +1270,9 @@ export class SessionSyncService extends Service {
                 durationMs: Date.now() - startedAt,
                 imported: result.imported,
                 pushed: result.pushed,
-                archived: result.archived,
+                tombstones: result.tombstones,
+                localDeleted: result.localDeleted,
+                localDeletePending: result.localDeletePending,
                 deleted: result.deleted,
                 deletedUnselected: result.deletedUnselected,
                 adopted: result.adopted.length,
@@ -851,7 +1290,9 @@ export class SessionSyncService extends Service {
             this.ctx.emit('moss-session-sync/completed', {
                 imported: result.imported,
                 pushed: result.pushed,
-                archived: result.archived,
+                tombstones: result.tombstones,
+                localDeleted: result.localDeleted,
+                localDeletePending: result.localDeletePending,
                 deleted: result.deleted,
                 deletedUnselected: result.deletedUnselected,
                 adopted: result.adopted.length,
@@ -898,7 +1339,9 @@ export class SessionSyncService extends Service {
             writeState: state => this.writeState(state),
             readLocalSelection: () => this.readLocalSelection(),
             writeLocalSelection: selection => this.writeLocalSelection(selection),
-        });
+            readPendingDeletions: () => this.readPendingDeletions(),
+            writePendingDeletions: entries => this.writePendingDeletions(entries),
+        }, dshHomePath('attachments', 'v1', 'objects'));
     }
     /** Persistence port over `ctx.sessionPersistence`. */
     persistencePort() {
@@ -944,6 +1387,62 @@ export class SessionSyncService extends Service {
                 }
             },
             list: async () => (await persistence.list()).map(snapshot => snapshot.header),
+            deleteSession: async (id) => {
+                // `ctx.get` reads an optional service without requiring it in
+                // `static inject`; direct `ctx.sessions` access throws in Cordis.
+                const live = this.ctx.get('sessions')?.get(id);
+                if (live !== undefined)
+                    return 'busy';
+                const snapshot = await persistence.stat(id);
+                if (snapshot === undefined)
+                    return 'absent';
+                const location = snapshot.location;
+                if (location === undefined || location.kind !== 'jsonl')
+                    return 'busy';
+                const dir = dirname(location.path);
+                // Guard the recursive delete: the directory must be this session's
+                // own storage directory, never a project/home subtree.
+                if (basename(dir) !== String(id))
+                    return 'busy';
+                await rm(dir, { recursive: true, force: true });
+                return await persistence.stat(id) === undefined ? 'deleted' : 'busy';
+            },
+            replace: async (session) => {
+                const id = session.meta.id;
+                // `ctx.get` reads an optional service without requiring it in
+                // `static inject`; direct `ctx.sessions` access throws in Cordis.
+                const live = this.ctx.get('sessions')?.get(id);
+                if (live !== undefined) {
+                    throw new ConflictBlockedError('该会话正在本机打开，请先关闭这个会话页面（无需退出整个应用）后再选择云端版本');
+                }
+                const snapshot = await persistence.stat(id);
+                const location = snapshot?.location;
+                if (location === undefined || location.kind !== 'jsonl') {
+                    throw new ConflictBlockedError('当前版本的会话存储不支持原位覆盖，请先关闭会话并更新插件');
+                }
+                const path = location.path;
+                const backup = `${path}.sync-replace`;
+                await rename(path, backup);
+                try {
+                    const handle = await persistence.create(session.meta, {
+                        inheritedEventCount: session.inheritedEventCount,
+                    });
+                    try {
+                        if (session.events.length > 0)
+                            await handle.append(session.events);
+                        await handle.flush();
+                    }
+                    finally {
+                        await handle.close();
+                    }
+                    await unlink(backup).catch(() => { });
+                }
+                catch (error) {
+                    await unlink(path).catch(() => { });
+                    await rename(backup, path).catch(() => { });
+                    throw error;
+                }
+            },
         };
     }
     /** Workspace registry port; `undefined` when the composition mounts none. */
@@ -970,8 +1469,6 @@ export class SessionSyncService extends Service {
                     attachSession: id => workspace.attachSession(id),
                 };
             },
-            archivedSessionIds: () => registry.archivedSessionIds,
-            archiveSession: id => registry.archiveSession(id),
         };
     }
     /** Projection-cache port; `undefined` when the composition mounts none. */
@@ -1019,6 +1516,7 @@ export class SessionSyncService extends Service {
 class RepoFilesystem {
     root;
     local;
+    attachmentRoot;
     hostname;
     /**
      * @param root - absolute worktree directory.
@@ -1027,9 +1525,10 @@ class RepoFilesystem {
      * snapshot to, and the anchor that tells a local edit from a repo-side
      * change.
      */
-    constructor(root, local) {
+    constructor(root, local, attachmentRoot) {
         this.root = root;
         this.local = local;
+        this.attachmentRoot = attachmentRoot;
         this.hostname = hostname();
     }
     /** Absolute path of a repo-relative path (repo paths use `/`). */
@@ -1051,6 +1550,45 @@ class RepoFilesystem {
         const abs = this.abs(rel);
         await mkdir(dirname(abs), { recursive: true });
         await writeFile(abs, content, 'utf8');
+    }
+    async readRepoBytes(rel) {
+        try {
+            return await readFile(this.abs(rel));
+        }
+        catch (error) {
+            if (error.code !== 'ENOENT')
+                throw error;
+            return undefined;
+        }
+    }
+    async writeRepoBytes(rel, content) {
+        const abs = this.abs(rel);
+        await mkdir(dirname(abs), { recursive: true });
+        await writeFile(abs, content);
+    }
+    async readLocalAttachment(id) {
+        const sha = id.startsWith('sha256:') ? id.slice('sha256:'.length) : id;
+        try {
+            return await readFile(join(this.attachmentRoot, sha.slice(0, 2), sha));
+        }
+        catch (error) {
+            if (error.code !== 'ENOENT')
+                throw error;
+            return undefined;
+        }
+    }
+    async writeLocalAttachment(id, content) {
+        await installLocalAttachmentObject(this.attachmentRoot, id, content);
+    }
+    async deleteLocalAttachment(id) {
+        const sha = id.startsWith('sha256:') ? id.slice('sha256:'.length) : id;
+        try {
+            await unlink(join(this.attachmentRoot, sha.slice(0, 2), sha));
+        }
+        catch (error) {
+            if (error.code !== 'ENOENT')
+                throw error;
+        }
     }
     async deleteRepoFile(rel) {
         try {
@@ -1095,6 +1633,12 @@ class RepoFilesystem {
     }
     writeLocalSelection(selection) {
         return this.local.writeLocalSelection(selection);
+    }
+    readPendingDeletions() {
+        return this.local.readPendingDeletions();
+    }
+    writePendingDeletions(entries) {
+        return this.local.writePendingDeletions(entries);
     }
     /** Directory or file names inside one repo-relative directory. */
     async listEntries(rel, directories) {

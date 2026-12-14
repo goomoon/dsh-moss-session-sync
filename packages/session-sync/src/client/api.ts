@@ -22,7 +22,9 @@
  */
 
 import type {
-  SessionSyncPendingView, SessionSyncRecord, SessionSyncSelectionSessionView, SessionSyncSelectionView,
+  SessionSyncAttachmentsView, SessionSyncConflictSideView, SessionSyncConflictTurnView, SessionSyncConflictView,
+  SessionSyncPendingImageSessionView, SessionSyncPendingImageView, SessionSyncPendingView, SessionSyncRecord,
+  SessionSyncSessionActionView, SessionSyncSelectionSessionView, SessionSyncSelectionView,
   SessionSyncSelectionWorkspaceView, SessionSyncSettingsView, SessionSyncStatusView, SyncLogEntry,
 } from '../api.ts'
 
@@ -41,6 +43,7 @@ const SYNC_NOW_PATH = '/moss-session-sync/sync-now'
 const CLEANUP_NOW_PATH = '/moss-session-sync/cleanup-now'
 const SETTINGS_PATH = '/moss-session-sync/settings'
 const LOGS_PATH = '/moss-session-sync/logs'
+const ATTACHMENTS_PENDING_PATH = '/moss-session-sync/attachments/pending'
 
 /** The plugin's HTTP surface as the page, the row menu, and the dialog consume it. */
 export interface SyncApi {
@@ -52,10 +55,22 @@ export interface SyncApi {
   selectSession(id: string): Promise<SessionSyncSelectionView>
   /** Close sync for one session; answers the fresh selection tree. */
   closeSession(id: string): Promise<SessionSyncSelectionView>
+  /** Remove one selected session from sync, keeping local logs. */
+  removeFromSync(id: string): Promise<SessionSyncSessionActionView>
+  /** Delete one session locally and, when selected, across synced machines. */
+  deleteSession(id: string): Promise<SessionSyncSessionActionView>
   /** One session's synchronization records, newest first. */
   getRecords(id: string): Promise<SessionSyncRecord[]>
   /** Run one cycle now, answering the fresh status view. */
-  syncNow(): Promise<SessionSyncStatusView>
+  syncNow(imageDecisions?: Record<string, string>): Promise<SessionSyncStatusView>
+  /** One selected session's conflict preview. */
+  conflict(id: string): Promise<SessionSyncConflictView>
+  /** Resolve one conflict by keeping the whole local or cloud version. */
+  resolveConflict(id: string, input: {
+    choice: 'local' | 'cloud'; localFingerprint: string; remoteFingerprint: string
+  }): Promise<SessionSyncConflictView>
+  /** Images still awaiting an original/placeholder choice. */
+  pendingImages(): Promise<SessionSyncAttachmentsView>
   /** Run one git-space cleanup now, answering the fresh status view. */
   cleanupNow(): Promise<SessionSyncStatusView>
   /** Recent cycle-log records, newest first. */
@@ -64,6 +79,112 @@ export interface SyncApi {
   getSettings(): Promise<SessionSyncSettingsView>
   /** Merge one plain-object patch through the plugin's validated settings route. */
   updateSettings(patch: object): Promise<void>
+}
+
+function decodeConflictTurn(value: unknown): SessionSyncConflictTurnView | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const row = value as Record<string, unknown>
+  if (typeof row['turn'] !== 'number') return undefined
+  return {
+    turn: row['turn'],
+    ...typeof row['startedAt'] === 'string' ? { startedAt: row['startedAt'] } : {},
+    ...typeof row['endedAt'] === 'string' ? { endedAt: row['endedAt'] } : {},
+    userText: typeof row['userText'] === 'string' ? row['userText'] : '',
+    assistantText: typeof row['assistantText'] === 'string' ? row['assistantText'] : '',
+    imageCount: typeof row['imageCount'] === 'number' ? row['imageCount'] : 0,
+    ...typeof row['outcome'] === 'string' ? { outcome: row['outcome'] } : {},
+  }
+}
+
+function decodeSessionAction(value: unknown): SessionSyncSessionActionView {
+  if (typeof value !== 'object' || value === null) throw new Error('malformed session action response')
+  const row = value as Record<string, unknown>
+  if (typeof row['id'] !== 'string'
+    || (row['action'] !== 'remove-sync' && row['action'] !== 'delete-session')
+    || typeof row['removed'] !== 'boolean'
+    || typeof row['deleted'] !== 'boolean'
+    || typeof row['localDeleted'] !== 'boolean'
+    || typeof row['localDeletePending'] !== 'boolean'
+    || typeof row['pendingRemote'] !== 'boolean'
+    || typeof row['tombstoneWritten'] !== 'boolean') {
+    throw new Error('malformed session action response')
+  }
+  if (row['localDeferredReason'] !== undefined
+    && row['localDeferredReason'] !== 'session-open'
+    && row['localDeferredReason'] !== 'session-running') {
+    throw new Error('malformed session action response')
+  }
+  return {
+    id: row['id'],
+    action: row['action'],
+    removed: row['removed'],
+    deleted: row['deleted'],
+    localDeleted: row['localDeleted'],
+    localDeletePending: row['localDeletePending'],
+    pendingRemote: row['pendingRemote'],
+    tombstoneWritten: row['tombstoneWritten'],
+    ...(row['localDeferredReason'] === undefined ? {} : {
+      localDeferredReason: row['localDeferredReason'] as 'session-open' | 'session-running',
+    }),
+  }
+}
+
+function decodeConflictSide(value: unknown): SessionSyncConflictSideView {
+  const row = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>
+  const latestTurn = decodeConflictTurn(row['latestTurn'])
+  return {
+    events: typeof row['events'] === 'number' ? row['events'] : 0,
+    ...latestTurn !== undefined ? { latestTurn } : {},
+  }
+}
+
+function decodeConflictView(value: unknown): SessionSyncConflictView {
+  const view = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>
+  return {
+    id: typeof view['id'] === 'string' ? view['id'] : '',
+    key: typeof view['key'] === 'string' ? view['key'] : '',
+    title: typeof view['title'] === 'string' ? view['title'] : '',
+    running: view['running'] === true,
+    localFingerprint: typeof view['localFingerprint'] === 'string' ? view['localFingerprint'] : '',
+    remoteFingerprint: typeof view['remoteFingerprint'] === 'string' ? view['remoteFingerprint'] : '',
+    local: decodeConflictSide(view['local']),
+    remote: decodeConflictSide(view['remote']),
+  }
+}
+
+function decodeAttachmentsView(value: unknown): SessionSyncAttachmentsView {
+  const view = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>
+  const sessions: SessionSyncPendingImageSessionView[] = []
+  for (const item of Array.isArray(view['sessions']) ? view['sessions'] : []) {
+    if (typeof item !== 'object' || item === null) continue
+    const row = item as Record<string, unknown>
+    if (typeof row['sessionId'] !== 'string') continue
+    const images: SessionSyncPendingImageView[] = []
+    for (const imageItem of Array.isArray(row['images']) ? row['images'] : []) {
+      if (typeof imageItem !== 'object' || imageItem === null) continue
+      const image = imageItem as Record<string, unknown>
+      if (typeof image['attachmentId'] !== 'string') continue
+      images.push({
+        attachmentId: image['attachmentId'],
+        ...typeof image['name'] === 'string' ? { name: image['name'] } : {},
+        mediaType: typeof image['mediaType'] === 'string' ? image['mediaType'] : 'image/*',
+        bytes: typeof image['bytes'] === 'number' ? image['bytes'] : 0,
+        placeholderBytes: typeof image['placeholderBytes'] === 'number' ? image['placeholderBytes'] : 0,
+        width: typeof image['width'] === 'number' ? image['width'] : 0,
+        height: typeof image['height'] === 'number' ? image['height'] : 0,
+        originalAvailable: image['originalAvailable'] === true,
+        sessionIds: Array.isArray(image['sessionIds'])
+          ? image['sessionIds'].filter((id): id is string => typeof id === 'string')
+          : [],
+      })
+    }
+    sessions.push({
+      sessionId: row['sessionId'],
+      title: typeof row['title'] === 'string' ? row['title'] : '',
+      images,
+    })
+  }
+  return { sessions }
 }
 
 /** Fetch one plugin endpoint and decode the JSON body; non-ok answers reject with the host's message. */
@@ -118,7 +239,9 @@ function decodeLastRun(value: unknown): SessionSyncStatusView['lastRun'] {
   return {
     imported: count('imported'),
     pushed: count('pushed'),
-    archived: count('archived'),
+    tombstones: count('tombstones'),
+    localDeleted: count('localDeleted'),
+    localDeletePending: count('localDeletePending'),
     deleted: count('deleted'),
     deletedUnselected: count('deletedUnselected'),
     adopted: count('adopted'),
@@ -130,11 +253,11 @@ function decodeLastRun(value: unknown): SessionSyncStatusView['lastRun'] {
 }
 
 /** Decode the per-session state map, dropping anything unrecognised. */
-function decodeSessionStates(value: unknown): Record<string, 'synced' | 'pending' | 'unclosed' | 'error'> {
-  const out: Record<string, 'synced' | 'pending' | 'unclosed' | 'error'> = {}
+function decodeSessionStates(value: unknown): Record<string, 'synced' | 'pending' | 'unclosed' | 'error' | 'conflict'> {
+  const out: Record<string, 'synced' | 'pending' | 'unclosed' | 'error' | 'conflict'> = {}
   if (typeof value === 'object' && value !== null) {
     for (const [id, state] of Object.entries(value)) {
-      if (state === 'synced' || state === 'pending' || state === 'unclosed' || state === 'error') out[id] = state
+      if (state === 'synced' || state === 'pending' || state === 'unclosed' || state === 'error' || state === 'conflict') out[id] = state
     }
   }
   return out
@@ -270,7 +393,9 @@ function decodeLogEntries(value: unknown): SyncLogEntry[] {
       ...typeof record['durationMs'] === 'number' ? { durationMs: record['durationMs'] } : {},
       ...typeof record['imported'] === 'number' ? { imported: record['imported'] } : {},
       ...typeof record['pushed'] === 'number' ? { pushed: record['pushed'] } : {},
-      ...typeof record['archived'] === 'number' ? { archived: record['archived'] } : {},
+      ...typeof record['tombstones'] === 'number' ? { tombstones: record['tombstones'] } : {},
+      ...typeof record['localDeleted'] === 'number' ? { localDeleted: record['localDeleted'] } : {},
+      ...typeof record['localDeletePending'] === 'number' ? { localDeletePending: record['localDeletePending'] } : {},
       ...typeof record['deleted'] === 'number' ? { deleted: record['deleted'] } : {},
       ...Array.isArray(record['conflicts'])
         ? { conflicts: record['conflicts'].filter((entry): entry is string => typeof entry === 'string') }
@@ -302,13 +427,45 @@ export class FetchSyncApi implements SyncApi {
     return decodeSelectionView(await requestJson(sessionPath(id), { method: 'DELETE' }))
   }
 
+  async removeFromSync(id: string): Promise<SessionSyncSessionActionView> {
+    return decodeSessionAction(await requestJson(`${sessionPath(id)}/remove-sync`, { method: 'POST' }))
+  }
+
+  async deleteSession(id: string): Promise<SessionSyncSessionActionView> {
+    return decodeSessionAction(await requestJson(`${sessionPath(id)}/delete`, { method: 'POST' }))
+  }
+
   async getRecords(id: string): Promise<SessionSyncRecord[]> {
     // The route answers `{ records: [...] }` (see SessionSyncRecordsView).
     return decodeRecords(await requestJson(`${sessionPath(id)}/records`))
   }
 
-  async syncNow(): Promise<SessionSyncStatusView> {
-    return decodeStatusView(await requestJson(SYNC_NOW_PATH, { method: 'POST' }))
+  async syncNow(imageDecisions?: Record<string, string>): Promise<SessionSyncStatusView> {
+    return decodeStatusView(await requestJson(SYNC_NOW_PATH, {
+      method: 'POST',
+      ...imageDecisions !== undefined ? {
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ imageDecisions }),
+      } : {},
+    }))
+  }
+
+  async conflict(id: string): Promise<SessionSyncConflictView> {
+    return decodeConflictView(await requestJson(`${sessionPath(id)}/conflict`))
+  }
+
+  async resolveConflict(id: string, input: {
+    choice: 'local' | 'cloud'; localFingerprint: string; remoteFingerprint: string
+  }): Promise<SessionSyncConflictView> {
+    return decodeConflictView(await requestJson(`${sessionPath(id)}/conflict`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    }))
+  }
+
+  async pendingImages(): Promise<SessionSyncAttachmentsView> {
+    return decodeAttachmentsView(await requestJson(ATTACHMENTS_PENDING_PATH))
   }
 
   async cleanupNow(): Promise<SessionSyncStatusView> {

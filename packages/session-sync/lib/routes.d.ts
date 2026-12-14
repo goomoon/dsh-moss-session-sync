@@ -7,6 +7,8 @@
  * - `GET    /moss-session-sync/selection`         — the selection tree (workspaces → sessions)
  * - `POST   /moss-session-sync/sessions/<id>`     — select a session for synchronization
  * - `DELETE /moss-session-sync/sessions/<id>`     — close sync for a session
+ * - `POST   /moss-session-sync/sessions/<id>/remove-sync` — remove a selected session from sync
+ * - `POST   /moss-session-sync/sessions/<id>/delete`      — delete a session (all devices when synced)
  * - `GET    /moss-session-sync/sessions/<id>/records` — that session's sync records (newest first)
  * - `POST   /moss-session-sync/sync-now`          — run one cycle, answer the fresh status view
  * - `POST   /moss-session-sync/cleanup-now`       — run one git-space cleanup, answer the fresh view
@@ -35,12 +37,23 @@ export declare const SYNC_NOW_PATH = "/moss-session-sync/sync-now";
 export declare const CLEANUP_NOW_PATH = "/moss-session-sync/cleanup-now";
 export declare const SETTINGS_PATH = "/moss-session-sync/settings";
 export declare const LOGS_PATH = "/moss-session-sync/logs";
+export declare const ATTACHMENTS_PENDING_PATH = "/moss-session-sync/attachments/pending";
+export declare const ATTACHMENTS_PREVIEW_PATH = "/moss-session-sync/attachments/preview";
 /** One session route parsed out of the prefix registration. */
 export type SessionRoute = {
     kind: 'session';
     id: string;
 } | {
     kind: 'records';
+    id: string;
+} | {
+    kind: 'conflict';
+    id: string;
+} | {
+    kind: 'remove-sync';
+    id: string;
+} | {
+    kind: 'delete';
     id: string;
 } | {
     kind: 'unknown';
@@ -70,10 +83,29 @@ export interface SessionSyncRoutesService {
     selectSession(id: string): Promise<import('./api.ts').SessionSyncSelectionView>;
     /** Close sync for one session; answers the fresh selection tree. */
     closeSession(id: string): Promise<import('./api.ts').SessionSyncSelectionView>;
+    /** Remove one selected session from sync without deleting its local logs. */
+    removeFromSync(id: string): Promise<import('./api.ts').SessionSyncSessionActionView>;
+    /** Delete one session, locally and, when selected, across synced machines. */
+    deleteSession(id: string): Promise<import('./api.ts').SessionSyncSessionActionView>;
     /** One session's synchronization records, newest first. */
     sessionRecords(id: string): Promise<import('./format.ts').SessionSyncRecord[]>;
     /** Run one cycle on demand, answering the fresh status view. */
-    syncNow(): Promise<import('./api.ts').SessionSyncStatusView>;
+    syncNow(imageDecisions?: Record<string, string>): Promise<import('./api.ts').SessionSyncStatusView>;
+    /** One selected session's conflict preview. */
+    conflict(id: string): Promise<import('./api.ts').SessionSyncConflictView>;
+    /** Resolve one conflict by keeping the whole local or cloud version. */
+    resolveConflict(id: string, input: {
+        choice: 'local' | 'cloud';
+        localFingerprint: string;
+        remoteFingerprint: string;
+    }): Promise<import('./api.ts').SessionSyncConflictView>;
+    /** Images awaiting an original/placeholder choice. */
+    pendingImages(): Promise<import('./api.ts').SessionSyncAttachmentsView>;
+    /** Read an original or placeholder preview for one pending image id. */
+    attachmentPreview(id: string, variant: 'original' | 'placeholder'): Promise<{
+        bytes: Uint8Array;
+        mediaType: string;
+    } | undefined>;
     /** Run one git-space cleanup on demand, answering the fresh status view. */
     cleanupNow(): Promise<import('./api.ts').SessionSyncStatusView>;
     /** Recent cycle-log records, newest first, bounded by `limit`. */

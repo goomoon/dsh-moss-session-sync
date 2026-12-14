@@ -269,24 +269,24 @@ describe('session-sync Loader composition', () => {
     expect(await machineC.context.sessionPersistence.list()).toEqual([])
 
     process.env.DSH_HOME = homeA
-    // Machine A archives the session: its artifact is retired from git and the
-    // grow-only mark travels to hide it on machine B.
+    // Machine A archives the session locally. Archiving no longer touches the
+    // shared selection or the repo artifact, and the archive mark does not
+    // travel to machine B.
     process.env.DSH_HOME = homeA
     await machineA.context.workspaceRegistry.archiveSession(SessionId('session-one'))
     const statusA2 = await machineA.context.sessionSync.syncNow()
     expect(statusA2.lastError).toBeUndefined()
     await execFileAsync('git', ['-C', checkout, 'pull', '--ff-only'])
-    const archiveList = await readFile(join(checkout, 'workspaces', key, 'archived.json'), 'utf8')
-    expect(JSON.parse(archiveList)).toEqual({ version: 1, sessionIds: ['session-one'] })
-    await expect(access(join(checkout, 'workspaces', key, 'session-one.jsonl'))).rejects.toThrow()
+    await expect(access(join(checkout, 'workspaces', key, 'archived.json'))).rejects.toThrow()
+    await expect(access(join(checkout, 'workspaces', key, 'session-one.jsonl'))).resolves.toBeUndefined()
+    expect(machineA.context.workspaceRegistry.archivedSessionIds).toContain(SessionId('session-one'))
 
     process.env.DSH_HOME = homeB
     const statusB2 = await machineB.context.sessionSync.syncNow()
     expect(statusB2.lastError).toBeUndefined()
-    expect(statusB2.lastRun.archived).toBe(1)
-    expect(machineB.context.workspaceRegistry.archivedSessionIds).toContain(SessionId('session-one'))
-    // The session is still fully stored on machine B — only its visibility and
-    // its git artifact changed.
+    expect(statusB2.lastRun.tombstones).toBe(0)
+    expect(machineB.context.workspaceRegistry.archivedSessionIds).not.toContain(SessionId('session-one'))
+    // The session stays fully stored and visible on both machines.
     expect((await machineB.context.sessionPersistence.list()).map(candidate => String(candidate.header.id)))
       .toContain('session-one')
 
@@ -421,11 +421,12 @@ describe('session-sync Loader composition', () => {
 
     const machine = await compose('dsh-sync-web-', home, { 'fake-webserver': fakeWebServer })
     expect(registered.sort()).toEqual([
-      '/moss-session-sync/cleanup-now', '/moss-session-sync/logs', '/moss-session-sync/selection',
+      '/moss-session-sync/attachments/pending', '/moss-session-sync/attachments/preview', '/moss-session-sync/cleanup-now',
+      '/moss-session-sync/logs', '/moss-session-sync/selection',
       '/moss-session-sync/sessions', '/moss-session-sync/settings', '/moss-session-sync/status',
       '/moss-session-sync/sync-now',
     ])
-    expect(mounted).toBe(7)
+    expect(mounted).toBe(9)
 
     await machine.context.fiber.dispose()
     expect(mounted).toBe(0)

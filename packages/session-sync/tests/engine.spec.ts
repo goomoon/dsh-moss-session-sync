@@ -5,17 +5,22 @@ import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import {
   assignWorkspaceKey, compareLogs, decideSelectionSync, foldTitle, runSyncCycle,
 } from '../src/engine.ts'
+import {
+  DECISIONS_PATH, PLACEHOLDER_ID, PLACEHOLDER_PNG, attachmentRepoPath, placeholderRef,
+} from '../src/attachments.ts'
+import type { ImageRef } from '../src/attachments.ts'
 import type {
   SelectionDecision, SelectionInput, SyncEngineDeps, SyncFilesystem, SyncGit, SyncPersistence,
   SyncProjectionCache, SyncWorkspace, SyncWorkspaceRegistry,
 } from '../src/engine.ts'
 import {
-  ARCHIVE_NAME, MANIFEST_NAME, SYNC_RECORD_LIMIT, WORKSPACES_DIR,
-  archiveRepoPath, manifestRepoPath, mergeRecords, parsePortableSession, parseRecords, parseSelection,
-  recordsRepoPath, selectionRepoPath, serializeArchiveList, serializeManifest, serializePortableSession,
+  ARCHIVE_NAME, DELETIONS_NAME, MANIFEST_NAME, SYNC_RECORD_LIMIT, WORKSPACES_DIR,
+  archiveRepoPath, conflictRepoPath, deletionsRepoPath, manifestRepoPath, mergeDeletions, mergeRecords,
+  parseDeletions, parsePortableSession, parseRecords, parseSelection,
+  recordsRepoPath, selectionRepoPath, serializeArchiveList, serializeDeletions, serializeManifest, serializePortableSession,
   serializeSelection, sessionRepoPath, workspaceRepoDir,
 } from '../src/format.ts'
-import type { SessionSyncRecord, SyncSelectionEntry, SyncState } from '../src/format.ts'
+import type { SessionDeletionEntry, SessionSyncRecord, SyncSelectionEntry, SyncState } from '../src/format.ts'
 import { DEFAULT_BRANCH, DEFAULT_INTERVAL_MINUTES } from '../src/settings.ts'
 import type { SessionSyncSettings } from '../src/settings.ts'
 
@@ -86,6 +91,11 @@ function entry(id: string, key = 'ws-a', workspaceName = 'demo', title = 'A sess
   }
 }
 
+/** One permanent tombstone with stable provenance. */
+function deletion(id: string, deletedAt = '2026-09-01T00:00:00.000Z'): SessionDeletionEntry {
+  return { id: SessionId(id), deletedAt, deletedBy: 'test-host' }
+}
+
 function selectionFile(entries: readonly SyncSelectionEntry[]): string {
   return serializeSelection({ host: 'seed', updatedAt: '2026-09-01T00:00:00.000Z', entries: [...entries] })
 }
@@ -145,11 +155,34 @@ class FakePersistence implements SyncPersistence {
     })
   }
 
+  readonly replaced: string[] = []
+  readonly deletedSessions: string[] = []
+  /** Session ids whose deletion is blocked by a live handle. */
+  readonly busyDeletes: string[] = []
+
+  async replace(session: { meta: SessionHeader; inheritedEventCount: ReturnType<typeof SessionLogOffset>; events: SessionEvent[] }): Promise<void> {
+    this.replaced.push(String(session.meta.id))
+    this.sessions.set(String(session.meta.id), {
+      meta: session.meta,
+      inheritedEventCount: session.inheritedEventCount,
+      events: [...session.events],
+    })
+  }
+
   async append(id: SessionId, batch: readonly SessionEvent[]): Promise<void> {
     const stored = this.sessions.get(String(id))
     if (stored === undefined) throw new Error(`session "${id}" not found`)
     this.appendCalls.push({ id: String(id), count: batch.length })
     stored.events.push(...batch)
+  }
+
+  async deleteSession(id: SessionId): Promise<'deleted' | 'busy' | 'absent'> {
+    const raw = String(id)
+    if (!this.sessions.has(raw)) return 'absent'
+    if (this.busyDeletes.includes(raw)) return 'busy'
+    this.sessions.delete(raw)
+    this.deletedSessions.push(raw)
+    return 'deleted'
   }
 
   async list(): Promise<SessionHeader[]> {
@@ -234,6 +267,16 @@ class FakeFilesystem implements SyncFilesystem {
   localSelection: string[] | undefined
   /** Selection-mirror writes, in order. */
   readonly localSelectionWrites: string[][] = []
+  /** Binary attachment bytes in the fake repo. */
+  readonly repoBytes = new Map<string, Uint8Array>()
+  /** Original attachment bytes held by this machine. */
+  readonly localAttachments = new Map<string, Uint8Array>()
+  /** Attachment objects deleted by a cleanup pass. */
+  readonly deletedLocalAttachments: string[] = []
+  /** This machine's not-yet-published deletion tombstones. */
+  pendingDeletions: SessionDeletionEntry[] | undefined
+  /** Pending-deletion writes, in order. */
+  readonly pendingDeletionWrites: SessionDeletionEntry[][] = []
   /** This machine's sync anchor; undefined before its first cycle. */
   syncState: SyncState | undefined
   /** Anchor writes, in order. */
@@ -258,7 +301,9 @@ class FakeFilesystem implements SyncFilesystem {
   }
 
   async deleteRepoFile(rel: string): Promise<boolean> {
-    if (!this.files.has(rel)) return false
+    const hadFile = this.files.has(rel)
+    const hadBytes = this.repoBytes.delete(rel)
+    if (!hadFile && !hadBytes) return false
     this.files.delete(rel)
     this.deleted.push(rel)
     return true
@@ -292,6 +337,36 @@ class FakeFilesystem implements SyncFilesystem {
       .filter(key => key.startsWith(prefix))
       .map(key => key.slice(prefix.length))
       .filter(name => !name.includes('/'))
+  }
+
+  async readRepoBytes(rel: string): Promise<Uint8Array | undefined> {
+    return this.repoBytes.get(rel)
+  }
+
+  async writeRepoBytes(rel: string, content: Uint8Array): Promise<void> {
+    this.repoBytes.set(rel, new Uint8Array(content))
+  }
+
+  async readLocalAttachment(id: string): Promise<Uint8Array | undefined> {
+    return this.localAttachments.get(id)
+  }
+
+  async writeLocalAttachment(id: string, content: Uint8Array): Promise<void> {
+    this.localAttachments.set(id, new Uint8Array(content))
+  }
+
+  async deleteLocalAttachment(id: string): Promise<void> {
+    this.deletedLocalAttachments.push(id)
+    this.localAttachments.delete(id)
+  }
+
+  async readPendingDeletions(): Promise<SessionDeletionEntry[]> {
+    return this.pendingDeletions ?? []
+  }
+
+  async writePendingDeletions(entries: readonly SessionDeletionEntry[]): Promise<void> {
+    this.pendingDeletions = [...entries]
+    this.pendingDeletionWrites.push([...entries])
   }
 
   async readState(): Promise<SyncState | undefined> {
@@ -420,7 +495,7 @@ describe('compareLogs', () => {
 
 describe('decideSelectionSync', () => {
   function input(overrides: Partial<SelectionInput> = {}): SelectionInput {
-    return { localIds: [], repoIds: undefined, anchor: undefined, archivedIds: [], repoArchivedIds: [], ...overrides }
+    return { localIds: [], repoIds: undefined, anchor: undefined, deletedIds: [], ...overrides }
   }
 
   function decision(overrides: Partial<SelectionInput> = {}): SelectionDecision {
@@ -461,17 +536,16 @@ describe('decideSelectionSync', () => {
     expect(selection.canSweep).toBe(false)
   })
 
-  it('never publishes an id archived on either side', () => {
+  it('never publishes an id deleted on any side', () => {
     const selection = decision({
       localIds: ['session-a', 'session-b', 'session-c'],
       repoIds: [],
-      archivedIds: ['session-a'],
-      repoArchivedIds: ['session-b'],
+      deletedIds: ['session-a', 'session-b'],
     })
     expect(selection.publish).toBe(true)
     expect(selection.publishedIds).toEqual(['session-c'])
     expect(selection.retiredIds).toEqual([])
-    expect(selection.ownedIds).toEqual(['session-a', 'session-b', 'session-c'])
+    expect(selection.ownedIds).toEqual(['session-c'])
   })
 
   it('adopts a repo-side move when the local set still equals the anchor', () => {
@@ -499,12 +573,12 @@ describe('decideSelectionSync', () => {
     expect(selection.retiredIds).toEqual([])
   })
 
-  it('needs no local drop for an archived id: the sweep owns its artifact', () => {
+  it('needs no local drop for a deleted id: the tombstone owns its artifact', () => {
     const selection = decision({
       localIds: ['session-a', 'session-b'],
       repoIds: ['session-a'],
       anchor: anchor(['session-a', 'session-b']),
-      archivedIds: ['session-b'],
+      deletedIds: ['session-b'],
     })
     expect(selection.droppedIds).toEqual([])
     expect(selection.retiredIds).toEqual([])
@@ -539,12 +613,12 @@ describe('decideSelectionSync', () => {
     expect(selection.ownedIds).toEqual(['session-a', 'session-b'])
   })
 
-  it('excludes an archived id from the publication and from retirement', () => {
+  it('excludes a deleted id from the publication and from retirement', () => {
     const selection = decision({
       localIds: ['session-a'],
       repoIds: ['session-a', 'session-b'],
       anchor: anchor(['session-a', 'session-b']),
-      archivedIds: ['session-b'],
+      deletedIds: ['session-b'],
     })
     expect(selection.publishedIds).toEqual(['session-a'])
     expect(selection.retiredIds).toEqual([])
@@ -562,15 +636,15 @@ describe('decideSelectionSync', () => {
     expect(selection.ownedIds).toEqual(['session-a', 'session-d'])
   })
 
-  it('excludes a repo-archived id from the publication a fresh machine makes', () => {
+  it('excludes a repo-deleted id from the publication a fresh machine makes', () => {
     const selection = decision({
       localIds: ['session-a'],
       repoIds: ['session-a', 'session-b'],
-      repoArchivedIds: ['session-b'],
+      deletedIds: ['session-b'],
     })
     expect(selection.publish).toBe(false)
     expect(selection.publishedIds).toEqual(['session-a'])
-    expect(selection.adoptedIds).toEqual(['session-b'])
+    expect(selection.adoptedIds).toEqual([])
   })
 
   it('treats a missing repo selection as empty, so a fresh machine only adopts what it holds', () => {
@@ -1104,6 +1178,21 @@ describe('runSyncCycle export', () => {
     expect(world.fs.files.get(sessionRepoPath('ws-a', SessionId('session-a')))).toBe(remote)
   })
 
+  it('clears a stale conflict copy once local and repo logs match again', async () => {
+    const world = deps()
+    world.persistence.seed('session-a', '/work/demo', 3)
+    const remote = artifactFor('session-a', 'ws-a', 3)
+    world.fs.seed({
+      ...repoWorkspace('ws-a', 'demo', { 'session-a': remote }),
+      'conflicts/ws-a/session-a-other-host.jsonl': remote,
+    })
+    world.fs.localSelection = ['session-a']
+    const result = await runSyncCycle(world.deps)
+
+    expect(result.conflicts).toEqual([])
+    expect(world.fs.files.has('conflicts/ws-a/session-a-other-host.jsonl')).toBe(false)
+  })
+
   it('overwrites the repo artifact when local extends it', async () => {
     const world = deps()
     world.persistence.seed('session-a', '/work/demo', 5)
@@ -1183,16 +1272,18 @@ describe('runSyncCycle export', () => {
     expect(result.pushed).toBe(0)
   })
 
-  it('skips an archived session in the export pass', async () => {
+  it('treats a local archive as local-only and still exports the session', async () => {
     const world = deps()
     world.persistence.seed('session-a', '/work/demo', 2)
     world.fs.localSelection = ['session-a']
     world.workspaces.archivedIds.push(SessionId('session-a'))
     const result = await runSyncCycle(world.deps)
+    const key = mintedKey('demo')
 
-    expect(result.pushed).toBe(0)
+    expect(result.pushed).toBe(1)
     expect(result.deleted).toBe(0)
-    expect(world.fs.files.has(sessionRepoPath('ws-a', SessionId('session-a')))).toBe(false)
+    expect(world.fs.files.has(sessionRepoPath(key, SessionId('session-a')))).toBe(true)
+    expect(world.fs.files.has(archiveRepoPath(key))).toBe(false)
   })
 
   it('gives every session of one workspace the same repo key inside a single cycle', async () => {
@@ -1414,8 +1505,8 @@ describe('runSyncCycle selection convergence', () => {
   })
 })
 
-describe('runSyncCycle archive import', () => {
-  it('marks locally held sessions from the repo list and never imports their artifacts', async () => {
+describe('runSyncCycle local archive isolation', () => {
+  it('ignores a legacy archived.json and imports the selected session', async () => {
     const world = deps()
     world.persistence.seed('session-held', '/work/demo', 1)
     world.fs.seed(repoWorkspace('ws-a', 'demo', {
@@ -1423,278 +1514,177 @@ describe('runSyncCycle archive import', () => {
       'session-held': artifactFor('session-held', 'ws-a', 1),
     }))
     world.fs.files.set(archiveRepoPath('ws-a'), serializeArchiveList([
-      SessionId('session-remote'), SessionId('session-held'), SessionId('session-ghost'),
+      SessionId('session-remote'), SessionId('session-held'),
     ]))
     world.fs.files.set(selectionRepoPath(), selectionFile([entry('session-remote'), entry('session-held')]))
     const result = await runSyncCycle(world.deps)
 
-    // An archived id is excluded from the selection before the import runs: it
-    // never materializes here, and an id this machine does not hold is skipped
-    // (the registry refuses unknown ids).
-    expect(result.imported).toBe(0)
-    expect(world.persistence.created).toEqual([])
-    expect(result.archived).toBe(1)
-    expect(world.workspaces.archivedIds.map(String)).toEqual(['session-held'])
+    expect(result.imported).toBe(1)
+    expect(world.persistence.created).toEqual(['session-remote'])
+    expect(result.errors).toEqual([])
   })
 
-  it('skips ids already archived', async () => {
+  it('does not write an archive list for a locally archived session', async () => {
     const world = deps()
     world.persistence.seed('session-a', '/work/demo', 1)
+    world.fs.localSelection = ['session-a']
     world.workspaces.archivedIds.push(SessionId('session-a'))
-    world.fs.seed(repoWorkspace('ws-a', 'demo', { 'session-a': artifactFor('session-a', 'ws-a', 1) }))
-    world.fs.files.set(archiveRepoPath('ws-a'), serializeArchiveList([SessionId('session-a'), SessionId('session-b')]))
     const result = await runSyncCycle(world.deps)
 
-    expect(result.archived).toBe(0)
+    expect(result.pushed).toBe(1)
+    expect(world.fs.files.has(archiveRepoPath('ws-a'))).toBe(false)
     expect(world.workspaces.archivedIds.map(String)).toEqual(['session-a'])
   })
 
-  it('records an unparsable archive list and skips its marks', async () => {
-    const world = deps()
-    world.fs.seed(repoWorkspace('ws-a', 'demo', { 'session-remote': artifactFor('session-remote', 'ws-a', 1) }))
-    world.fs.files.set(archiveRepoPath('ws-a'), 'broken\n')
-    world.fs.files.set(selectionRepoPath(), selectionFile([entry('session-remote')]))
-    const result = await runSyncCycle(world.deps)
-
-    expect(result.imported).toBe(1)
-    expect(result.archived).toBe(0)
-    expect(result.errors.some(message => message.includes('archived.json'))).toBe(true)
-  })
-
-  it('reports a per-id archive failure and keeps the cycle working', async () => {
-    const world = deps()
-    world.persistence.seed('session-held', '/work/demo', 1)
-    world.fs.seed(repoWorkspace('ws-a', 'demo', { 'session-held': artifactFor('session-held', 'ws-a', 1) }))
-    world.fs.files.set(archiveRepoPath('ws-a'), serializeArchiveList([SessionId('session-held')]))
-    world.workspaces.failArchiveOn = ['session-held']
-    const result = await runSyncCycle(world.deps)
-
-    expect(result.archived).toBe(0)
-    expect(result.errors).toEqual(['archive session-held in "/work/demo" failed: archive rejected'])
-    expect(world.warnings.some(message => message.includes('archive "session-held" failed'))).toBe(true)
-  })
-
-  it('skips archive application when the composition mounts no workspace registry', async () => {
-    const world = deps()
-    world.fs.seed(repoWorkspace('ws-a', 'demo', { 'session-remote': artifactFor('session-remote', 'ws-a', 1) }))
-    world.fs.files.set(archiveRepoPath('ws-a'), serializeArchiveList([SessionId('session-remote')]))
-    world.fs.files.set(selectionRepoPath(), selectionFile([entry('session-remote')]))
-    const result = await runSyncCycle(unregistered(world))
-
-    // Without a registry there is no archive set to consult, but the repo's
-    // own mark still keeps the artifact out: an archived session never syncs.
-    expect(result.imported).toBe(0)
-    expect(result.archived).toBe(0)
-    // The only artifact under the workspace is archived, so nothing waits for a
-    // matching local workspace.
-    expect(result.pending).toEqual([])
-    expect(result.errors).toEqual([])
-  })
-})
-
-describe('runSyncCycle archive export', () => {
-  it('unions locally archived sessions into the repo archive list', async () => {
-    const world = deps()
-    world.persistence.seed('session-a', '/work/demo', 1)
-    world.workspaces.archivedIds.push(SessionId('session-a'))
-    // The workspace already has a repo directory, which is what attributes the
-    // mark to its key; the local session is what proves this machine holds it.
-    world.fs.seed(repoWorkspace('ws-a', 'demo'))
-    const result = await runSyncCycle(world.deps)
-
-    expect(result.errors).toEqual([])
-    expect(world.fs.files.get(archiveRepoPath('ws-a'))).toBe(serializeArchiveList([SessionId('session-a')]))
-  })
-
-  it('preserves repo marks this machine does not hold and never removes ids', async () => {
-    const world = deps()
-    world.persistence.seed('session-a', '/work/demo', 1)
-    world.workspaces.archivedIds.push(SessionId('session-a'))
-    world.fs.seed(repoWorkspace('ws-a', 'demo', {}))
-    world.fs.files.set(archiveRepoPath('ws-a'), serializeArchiveList([SessionId('session-remote')]))
-    await runSyncCycle(world.deps)
-
-    expect(world.fs.files.get(archiveRepoPath('ws-a'))).toBe(
-      serializeArchiveList([SessionId('session-a'), SessionId('session-remote')]),
-    )
-  })
-
-  it('propagates the mark of an archived session deleted locally and purges its repo files', async () => {
-    const world = deps()
-    world.workspaces.archivedIds.push(SessionId('session-gone'))
-    // The artifact fails import (as a deleted local session's ghost would), so
-    // only its repo file name attributes the mark to this workspace.
-    world.fs.seed(repoWorkspace('ws-a', 'demo', { 'session-gone': 'broken\n' }))
-    world.fs.files.set(recordsRepoPath('ws-a', SessionId('session-gone')), JSON.stringify({ version: 2, records: [] }) + '\n')
-    const result = await runSyncCycle(world.deps)
-
-    // The mark is written while the file still exists, and the sweep then
-    // deletes the file: the id keeps travelling, the artifact stops.
-    expect(world.fs.files.get(archiveRepoPath('ws-a'))).toBe(serializeArchiveList([SessionId('session-gone')]))
-    expect(world.fs.files.has(sessionRepoPath('ws-a', SessionId('session-gone')))).toBe(false)
-    expect(world.fs.files.has(recordsRepoPath('ws-a', SessionId('session-gone')))).toBe(false)
-    expect(result.deleted).toBe(1)
-  })
-
-  it('does not export marks of sessions owned by another workspace', async () => {
-    const world = deps()
-    world.persistence.seed('session-elsewhere', '/elsewhere/project', 1)
-    world.workspaces.archivedIds.push(SessionId('session-elsewhere'))
-    await runSyncCycle(world.deps)
-
-    expect(world.fs.files.has(archiveRepoPath('ws-a'))).toBe(false)
-  })
-
-  it('leaves the repo archive list untouched when local contributes nothing', async () => {
+  it('leaves an existing legacy archive list byte-identical', async () => {
     const world = deps()
     const existing = serializeArchiveList([SessionId('session-remote')])
-    world.fs.seed(repoWorkspace('ws-a', 'demo', {}))
+    world.persistence.seed('session-a', '/work/demo', 1)
+    world.fs.localSelection = ['session-a']
+    world.fs.seed(repoWorkspace('ws-a', 'demo'))
     world.fs.files.set(archiveRepoPath('ws-a'), existing)
     await runSyncCycle(world.deps)
 
     expect(world.fs.files.get(archiveRepoPath('ws-a'))).toBe(existing)
   })
-
-  it('overwrites an unparsable repo archive list and records the failure', async () => {
-    const world = deps()
-    world.persistence.seed('session-a', '/work/demo', 1)
-    world.workspaces.archivedIds.push(SessionId('session-a'))
-    world.fs.seed(repoWorkspace('ws-a', 'demo', {}))
-    world.fs.files.set(archiveRepoPath('ws-a'), 'broken\n')
-    const result = await runSyncCycle(world.deps)
-
-    expect(world.fs.files.get(archiveRepoPath('ws-a'))).toBe(serializeArchiveList([SessionId('session-a')]))
-    expect(result.errors.some(message => message.includes('unparsable, overwriting'))).toBe(true)
-  })
-
-  it('skips archive export when the composition mounts no workspace registry', async () => {
-    const world = deps()
-    world.persistence.seed('session-a', '/work/demo', 1)
-    world.workspaces.archivedIds.push(SessionId('session-a'))
-    await runSyncCycle(unregistered(world))
-
-    expect(world.fs.files.has(archiveRepoPath('ws-a'))).toBe(false)
-  })
 })
 
-describe('runSyncCycle archive deletion', () => {
-  it('deletes the repo artifact and records of an archived session, keeping the local copy', async () => {
-    const world = deps()
-    world.persistence.seed('session-a', '/work/demo', 3)
-    world.workspaces.archivedIds.push(SessionId('session-a'))
-    world.fs.seed(repoWorkspace('ws-a', 'demo', { 'session-a': artifactFor('session-a', 'ws-a', 3) }))
-    world.fs.files.set(recordsRepoPath('ws-a', SessionId('session-a')), JSON.stringify({ version: 2, records: [] }) + '\n')
-    const result = await runSyncCycle(world.deps)
+describe('runSyncCycle deletion tombstones', () => {
+  const imageRef: ImageRef = {
+    attachmentId: `sha256:${'d'.repeat(64)}`, mediaType: 'image/png', bytes: 4,
+    width: 100, height: 50, name: 'photo.png',
+  }
+  const imageEvents = (): SessionEvent[] => [
+    { type: 'turn/start', seq: 0, time: 1, data: { turn: 1 } } as SessionEvent,
+    {
+      type: 'tool/result', seq: 1, time: 2,
+      data: {
+        turn: 1, step: 1,
+        message: {
+          role: 'tool', source: { kind: 'tool', callId: 'call-1' }, toolCallId: 'call-1',
+          content: [{ type: 'image', attachment: imageRef }], isError: false, id: 'image-result',
+        },
+        meta: {},
+      },
+      sourceEventSeqs: [0], surfaceOp: 'append',
+    } as unknown as SessionEvent,
+    { type: 'turn/end', seq: 2, time: 3, data: { turn: 1, reason: { kind: 'completed' } } } as SessionEvent,
+  ]
 
-    expect(result.pushed).toBe(0)
-    expect(result.deleted).toBe(1)
-    expect(world.fs.deleted).toEqual([
-      sessionRepoPath('ws-a', SessionId('session-a')),
-      recordsRepoPath('ws-a', SessionId('session-a')),
-    ])
-    expect(world.fs.files.has(sessionRepoPath('ws-a', SessionId('session-a')))).toBe(false)
-    // The mark still travels; the local copy is untouched.
-    expect(world.fs.files.get(archiveRepoPath('ws-a'))).toBe(serializeArchiveList([SessionId('session-a')]))
-    expect(world.persistence.sessions.get('session-a')!.events).toHaveLength(6)
-  })
-
-  it('leaves non-archived artifacts of the same workspace alone', async () => {
+  it('merges pending tombstones, removes local and repo state, and clears exclusive attachments', async () => {
     const world = deps()
-    world.persistence.seed('session-a', '/work/demo', 1)
-    world.persistence.seed('session-b', '/work/demo', 1)
-    world.workspaces.archivedIds.push(SessionId('session-a'))
+    const list = imageEvents()
+    world.persistence.seedEvents('session-a', '/work/demo', list)
     world.fs.seed(repoWorkspace('ws-a', 'demo', {
-      'session-a': artifactFor('session-a', 'ws-a', 1),
-      'session-b': artifactFor('session-b', 'ws-a', 1),
-      'session-c': artifactFor('session-c', 'ws-a', 1),
+      'session-a': artifactForEvents('session-a', 'ws-a', list),
     }))
+    world.fs.files.set(recordsRepoPath('ws-a', SessionId('session-a')), JSON.stringify({ version: 2, records: [] }) + '\n')
+    world.fs.files.set(conflictRepoPath('ws-a', SessionId('session-a'), 'old-host'), artifactForEvents('session-a', 'ws-a', list))
+    world.fs.files.set(selectionRepoPath(), selectionFile([entry('session-a')]))
+    world.fs.localSelection = ['session-a']
+    world.fs.pendingDeletions = [deletion('session-a')]
+    world.fs.repoBytes.set(attachmentRepoPath(imageRef.attachmentId), new Uint8Array([1, 2, 3, 4]))
+    world.fs.localAttachments.set(imageRef.attachmentId, new Uint8Array([1, 2, 3, 4]))
+
     const result = await runSyncCycle(world.deps)
 
+    expect(result.errors).toEqual([])
+    expect(result.tombstones).toBe(1)
+    expect(result.localDeleted).toBe(1)
+    expect(result.deleted).toBe(1)
+    expect(world.persistence.sessions.has('session-a')).toBe(false)
+    expect(world.fs.deleted).toContain(sessionRepoPath('ws-a', SessionId('session-a')))
+    expect(world.fs.deleted).toContain(recordsRepoPath('ws-a', SessionId('session-a')))
+    expect(world.fs.deleted).toContain(conflictRepoPath('ws-a', SessionId('session-a'), 'old-host'))
+    expect(world.fs.repoBytes.has(attachmentRepoPath(imageRef.attachmentId))).toBe(false)
+    expect(world.fs.localAttachments.has(imageRef.attachmentId)).toBe(false)
+    expect(world.fs.deletedLocalAttachments).toContain(imageRef.attachmentId)
+    expect(world.fs.files.has(deletionsRepoPath())).toBe(true)
+    expect(parseDeletions(world.fs.files.get(deletionsRepoPath())!).map(item => String(item.id))).toEqual(['session-a'])
+    expect(world.fs.pendingDeletions).toEqual([])
+    expect(world.fs.files.has(selectionRepoPath()) && world.fs.files.get(selectionRepoPath())).not.toContain('session-a')
+  })
+
+  it('applies a repo tombstone on a machine that still holds the session', async () => {
+    const world = deps()
+    world.persistence.seed('session-a', '/work/demo', 2)
+    world.fs.files.set(deletionsRepoPath(), serializeDeletions([deletion('session-a')]))
+    const result = await runSyncCycle(world.deps)
+
+    expect(result.localDeleted).toBe(1)
+    expect(world.persistence.sessions.has('session-a')).toBe(false)
+  })
+
+  it('retries a busy local deletion on a later cycle and keeps the tombstone', async () => {
+    const world = deps()
+    world.persistence.seed('session-a', '/work/demo', 2)
+    world.persistence.busyDeletes.push('session-a')
+    world.fs.pendingDeletions = [deletion('session-a')]
+    const first = await runSyncCycle(world.deps)
+
+    expect(first.localDeleted).toBe(0)
+    expect(first.localDeletePending).toBe(1)
+    expect(world.persistence.sessions.has('session-a')).toBe(true)
+    expect(world.fs.files.get(deletionsRepoPath())).toContain('session-a')
+    expect(world.fs.pendingDeletions).toEqual([])
+
+    world.persistence.busyDeletes.length = 0
+    const second = await runSyncCycle(world.deps)
+    expect(second.localDeleted).toBe(1)
+    expect(second.localDeletePending).toBe(0)
+    expect(world.persistence.sessions.has('session-a')).toBe(false)
+  })
+
+  it('keeps an attachment still referenced by another local session', async () => {
+    const world = deps()
+    const list = imageEvents()
+    world.persistence.seedEvents('session-a', '/work/demo', list)
+    world.persistence.seedEvents('session-b', '/work/demo', list)
+    world.fs.pendingDeletions = [deletion('session-a')]
+    world.fs.localAttachments.set(imageRef.attachmentId, new Uint8Array([1]))
+
+    const result = await runSyncCycle(world.deps)
+
+    expect(result.localDeleted).toBe(1)
+    expect(world.fs.localAttachments.has(imageRef.attachmentId)).toBe(true)
+    expect(world.fs.deletedLocalAttachments).toEqual([])
+  })
+
+  it('deletes a standard unselected local session and still records its id in the repo', async () => {
+    const world = deps()
+    world.persistence.seed('session-local', '/work/demo', 2)
+    world.fs.pendingDeletions = [deletion('session-local')]
+    const result = await runSyncCycle(world.deps)
+
+    expect(result.localDeleted).toBe(1)
+    expect(result.tombstones).toBe(1)
+    expect(world.persistence.sessions.has('session-local')).toBe(false)
+    expect(parseDeletions(world.fs.files.get(deletionsRepoPath())!).map(item => String(item.id)))
+      .toContain('session-local')
+  })
+
+  it('does not import or resurrect a tombstoned session from the repo', async () => {
+    const world = deps()
+    world.fs.seed(repoWorkspace('ws-a', 'demo', {
+      'session-a': artifactFor('session-a', 'ws-a', 2),
+    }))
+    world.fs.files.set(selectionRepoPath(), selectionFile([entry('session-a')]))
+    world.fs.files.set(deletionsRepoPath(), serializeDeletions([deletion('session-a')]))
+    const result = await runSyncCycle(world.deps)
+
+    expect(result.imported).toBe(0)
+    expect(world.persistence.created).toEqual([])
     expect(result.deleted).toBe(1)
     expect(world.fs.files.has(sessionRepoPath('ws-a', SessionId('session-a')))).toBe(false)
-    // session-b is held and not archived: its content is exported as usual.
-    expect(world.fs.files.has(sessionRepoPath('ws-a', SessionId('session-b')))).toBe(true)
-    // session-c is archived nowhere on this machine: the sweep must not touch it.
-    expect(world.fs.files.has(sessionRepoPath('ws-a', SessionId('session-c')))).toBe(true)
   })
 
-  it('is a no-op when the archived session has no repo artifact', async () => {
+  it('reports an unparsable tombstone file and never drops its unknown entries', async () => {
     const world = deps()
-    world.persistence.seed('session-a', '/work/demo', 1)
-    world.workspaces.archivedIds.push(SessionId('session-a'))
-    world.fs.seed(repoWorkspace('ws-a', 'demo'))
+    world.fs.files.set(deletionsRepoPath(), 'broken\n')
     const result = await runSyncCycle(world.deps)
 
-    expect(result.deleted).toBe(0)
-    expect(result.errors).toEqual([])
-    expect(world.fs.files.get(archiveRepoPath('ws-a'))).toBe(serializeArchiveList([SessionId('session-a')]))
-  })
-
-  it('retires the artifact and the records of a de-selected session this machine no longer holds', async () => {
-    const world = deps()
-    // The session's repo files exist, but this machine holds no local log for
-    // it any more: the retirement is driven by the selection alone.
-    world.fs.seed(repoWorkspace('ws-a', 'demo', { 'session-a': artifactFor('session-a', 'ws-a', 2) }))
-    world.fs.files.set(recordsRepoPath('ws-a', SessionId('session-a')), JSON.stringify({ version: 2, records: [] }) + '\n')
-    world.fs.files.set(selectionRepoPath(), selectionFile([entry('session-a')]))
-    world.fs.syncState = anchor(['session-a'])
-    world.fs.localSelection = []
-
-    const result = await runSyncCycle(world.deps)
-
-    expect(result.deletedUnselected).toBe(1)
-    expect(result.errors).toEqual([])
-    expect(world.fs.deleted).toEqual([
-      sessionRepoPath('ws-a', SessionId('session-a')),
-      recordsRepoPath('ws-a', SessionId('session-a')),
-      manifestRepoPath('ws-a'),
-    ])
-    // Nothing but the manifest was left, and a manifest describing a workspace
-    // with no artifacts must not keep the directory alive: `rmdir` refuses a
-    // non-empty directory, so the sweep removes the manifest first and the
-    // emptied workspace leaves the repo entirely. A later re-selection reuses
-    // the key remembered in the sync anchor.
-    expect(world.fs.files.has(manifestRepoPath('ws-a'))).toBe(false)
-    expect(world.fs.deletedDirs).toEqual(['workspaces/ws-a'])
-  })
-
-  it('keeps a workspace directory that still carries archive marks', async () => {
-    const world = deps()
-    // The last selected session leaves, but the workspace still holds the
-    // grow-only archive marks of sessions archived elsewhere — those must keep
-    // travelling, so the directory stays.
-    world.fs.seed(repoWorkspace('ws-a', 'demo', { 'session-a': artifactFor('session-a', 'ws-a', 2) }))
-    world.fs.files.set(archiveRepoPath('ws-a'), serializeArchiveList([SessionId('session-archived')]))
-    world.fs.files.set(selectionRepoPath(), selectionFile([entry('session-a')]))
-    world.fs.syncState = anchor(['session-a'])
-    world.fs.localSelection = []
-
-    const result = await runSyncCycle(world.deps)
-
-    expect(result.deletedUnselected).toBe(1)
-    expect(world.fs.files.has(archiveRepoPath('ws-a'))).toBe(true)
-    expect(world.fs.files.has(manifestRepoPath('ws-a'))).toBe(true)
-    expect(world.fs.deletedDirs).toEqual([])
-  })
-
-  it('removes a workspace directory once the retirement leaves it without files', async () => {
-    const world = deps()
-    // A manifest-less directory (the fixture's stand-in for a repo written
-    // elsewhere): the sweep reports it and still removes it when it empties.
-    world.fs.files.set(sessionRepoPath('ws-a', SessionId('session-a')), artifactFor('session-a', 'ws-a', 2))
-    world.fs.files.set(selectionRepoPath(), selectionFile([entry('session-a')]))
-    world.fs.syncState = anchor(['session-a'])
-    world.fs.localSelection = []
-
-    const result = await runSyncCycle(world.deps)
-
-    expect(result.deletedUnselected).toBe(1)
-    expect(result.errors).toEqual(['workspaces/ws-a: no manifest.json; skipping this workspace'])
-    expect(world.fs.files.has(sessionRepoPath('ws-a', SessionId('session-a')))).toBe(false)
-    // The empty workspace leaves the repo through a directory removal: `unlink`
-    // cannot remove one, and the EPERM it answers with would land on the cycle
-    // as a spurious error.
-    expect(world.fs.deletedDirs).toEqual(['workspaces/ws-a'])
+    expect(result.errors.some(message => message.includes('deletions.json'))).toBe(true)
+    expect(world.fs.files.get(deletionsRepoPath())).toBe('broken\n')
   })
 })
 
@@ -1719,5 +1709,121 @@ describe('runSyncCycle git flow', () => {
     const result = await runSyncCycle(world.deps)
     expect(result.pushed).toBe(0)
     expect(result.errors.some(message => message.includes('inspect string failure'))).toBe(true)
+  })
+})
+
+
+describe('compareLogs normalization', () => {
+  it('ignores an end-seed time difference', () => {
+    const left = [...events(1), { type: 'session/end-seed', seq: 2, time: 100, data: {} } as SessionEvent]
+    const right = [...events(1), { type: 'session/end-seed', seq: 2, time: 900, data: {} } as SessionEvent]
+    expect(compareLogs(left, right)).toBe('equal')
+    const changed = [...events(1), { type: 'session/end-seed', seq: 2, time: 100, data: { marker: true } } as unknown as SessionEvent]
+    expect(compareLogs(left, changed)).toBe('divergent')
+  })
+
+  it('treats an original image and its placeholder ref as equal', () => {
+    const original: ImageRef = {
+      attachmentId: `sha256:${'a'.repeat(64)}`, mediaType: 'image/png', bytes: 12,
+      width: 100, height: 50, name: 'photo.png',
+    }
+    const imageSession = (ref: ImageRef): SessionEvent[] => [
+      { type: 'turn/start', seq: 0, time: 1, data: { turn: 1 } } as SessionEvent,
+      {
+        type: 'tool/result', seq: 1, time: 2,
+        data: {
+          turn: 1, step: 1,
+          message: {
+            role: 'tool', source: { kind: 'tool', callId: 'call-1' }, toolCallId: 'call-1',
+            content: [{ type: 'image', attachment: ref }], isError: false, id: 'image-result',
+          },
+          meta: {},
+        },
+        sourceEventSeqs: [0], surfaceOp: 'append',
+      } as unknown as SessionEvent,
+      { type: 'turn/end', seq: 2, time: 3, data: { turn: 1, reason: { kind: 'completed' } } } as SessionEvent,
+    ]
+    expect(compareLogs(imageSession(original), imageSession(placeholderRef(original)))).toBe('equal')
+    expect(compareLogs(
+      imageSession(original),
+      imageSession({ ...placeholderRef(original), name: 'other.png' }),
+    )).toBe('divergent')
+  })
+})
+
+describe('runSyncCycle image attachments', () => {
+  const original: ImageRef = {
+    attachmentId: `sha256:${'b'.repeat(64)}`, mediaType: 'image/png', bytes: 4,
+    width: 100, height: 50, name: 'photo.png',
+  }
+  const imageEvents = (): SessionEvent[] => [
+    { type: 'turn/start', seq: 0, time: 1, data: { turn: 1 } } as SessionEvent,
+    {
+      type: 'tool/result', seq: 1, time: 2,
+      data: {
+        turn: 1, step: 1,
+        message: {
+          role: 'tool', source: { kind: 'tool', callId: 'call-1' }, toolCallId: 'call-1',
+          content: [{ type: 'image', attachment: original }], isError: false, id: 'image-result',
+        },
+        meta: {},
+      },
+      sourceEventSeqs: [0], surfaceOp: 'append',
+    } as unknown as SessionEvent,
+    { type: 'turn/end', seq: 2, time: 3, data: { turn: 1, reason: { kind: 'completed' } } } as SessionEvent,
+  ]
+
+  function setup(): ReturnType<typeof deps> {
+    const world = deps()
+    const key = mintedKey('demo')
+    world.persistence.seedEvents('session-a', '/work/demo', imageEvents())
+    world.fs.localSelection = ['session-a']
+    world.fs.files.set(selectionRepoPath(), selectionFile([entry('session-a', key)]))
+    return world
+  }
+
+  it('skips a session with undecided images instead of defaulting to placeholder', async () => {
+    const world = setup()
+    const key = mintedKey('demo')
+    const result = await runSyncCycle(world.deps)
+    expect(result.errors).toEqual([])
+    expect(result.sessionOutcomes['session-a']).toBe('awaiting-images')
+    expect(world.fs.files.get(sessionRepoPath(key, SessionId('session-a')))).toBeUndefined()
+    expect(world.fs.repoBytes.get(attachmentRepoPath(PLACEHOLDER_ID))).toBeUndefined()
+    expect(world.fs.files.get(DECISIONS_PATH)).toBeUndefined()
+  })
+
+  it('exports a placeholder and the placeholder bytes after the user chooses it', async () => {
+    const world = setup()
+    const key = mintedKey('demo')
+    const result = await runSyncCycle(world.deps, {
+      attachmentDecisions: { version: 1, images: { [original.attachmentId]: { mode: 'placeholder' } } },
+    })
+    expect(result.errors).toEqual([])
+    const text = world.fs.files.get(sessionRepoPath(key, SessionId('session-a')))!
+    const eventsOut = parsePortableSession(text, key).events
+    const image = JSON.stringify(eventsOut.find(event => event.type === 'tool/result'))
+    expect(image).toContain(PLACEHOLDER_ID)
+    expect(world.fs.repoBytes.get(attachmentRepoPath(PLACEHOLDER_ID))).toEqual(new Uint8Array(PLACEHOLDER_PNG))
+    expect(JSON.parse(world.fs.files.get(DECISIONS_PATH)!).images[original.attachmentId].mode).toBe('placeholder')
+  })
+
+  it('uploads the original image and records the decision when requested', async () => {
+    const world = setup()
+    const key = mintedKey('demo')
+    const bytes = new Uint8Array([1, 2, 3, 4])
+    world.fs.localAttachments.set(original.attachmentId, bytes)
+    const result = await runSyncCycle(world.deps, {
+      attachmentDecisions: { version: 1, images: { [original.attachmentId]: { mode: 'original' } } },
+    })
+    expect(result.errors).toEqual([])
+    const text = world.fs.files.get(sessionRepoPath(key, SessionId('session-a')))!
+    const eventsOut = parsePortableSession(text, key).events
+    const image = JSON.stringify(eventsOut.find(event => event.type === 'tool/result'))
+    expect(image).toContain(original.attachmentId)
+    expect(image).not.toContain(PLACEHOLDER_ID)
+    expect(world.fs.repoBytes.get(attachmentRepoPath(original.attachmentId))).toEqual(bytes)
+    const decisions = JSON.parse(world.fs.files.get(DECISIONS_PATH)!)
+    expect(decisions.images[original.attachmentId].mode).toBe('original')
   })
 })

@@ -35,6 +35,8 @@ export interface SyncSectionInjected {
     };
     /** Raise the per-session sync records dialog the collection rows open. */
     requestRecords: (sessionId: string, displayTitle: string) => void;
+    /** Raise the remove-sync/delete-session confirmation dialog. */
+    requestAction: (sessionId: string, displayTitle: string, action: 'remove-sync' | 'delete-session', synced: boolean) => void;
     /** Section copy. */
     t: (key: keyof typeof en, params?: Record<string, unknown>) => string;
 }
@@ -49,4 +51,4 @@ export type SyncSectionProps = Partial<PropsRuntime<'settings.section'>> & Parti
  * @param props - composed slot props (runtime share + injected face).
  * @returns the section element tree.
  */
-export declare function SyncSection({ controller, useSnapshot, requestRecords, t, }: SyncSectionProps): import("react").JSX.Element | null;
+export declare function SyncSection({ controller, useSnapshot, requestRecords, requestAction, t, }: SyncSectionProps): import("react").JSX.Element | null;

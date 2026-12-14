@@ -6,9 +6,9 @@
  * the expand arrow, and the same 0.5px-free hover-fill language).
  *
  * The tree is deliberately read-only: a session joins the selection from the
- * sidebar row's "…" menu, and a row's only verbs are viewing its sync records
- * and leaving the selection. Workspaces the repo records but this machine
- * cannot resolve appear in place as unmatched groups — the remedy is creating a
+ * sidebar row's "…" menu, and a row's verbs are viewing its sync records,
+ * removing it from the sync set, and deleting it. Workspaces the repo records
+ * but this machine cannot resolve appear in place as unmatched groups — the remedy is creating a
  * same-named workspace, so the group names the situation and states the remedy
  * instead of offering a binding action.
  *
@@ -40,6 +40,9 @@ import css from './SyncSelectionTree.module.css'
 /** The section's bound translate. */
 type Translate = (key: keyof typeof en, params?: Record<string, unknown>) => string
 
+/** A row state: the primitive's states plus the purple sync-conflict state. */
+type RowDotState = StateDotState | 'conflict'
+
 /** How often the trailing relative times are re-bucketed while the page stays open. */
 const CLOCK_INTERVAL_MS = 60_000
 
@@ -58,8 +61,10 @@ export interface SyncSelectionTreeProps {
   selection: SessionSyncSelectionView
   /** Session id whose 关闭同步 write is in flight, if any. */
   closing: string | null
-  /** Leave the selection for one session. */
-  onCloseSync: (id: string) => void
+  /** Remove one session from the shared selection, keeping its local logs. */
+  onRemoveSync: (id: string, displayTitle: string) => void
+  /** Delete one session (locally and, when selected, across synced machines). */
+  onDeleteSession: (id: string, displayTitle: string) => void
   /** Open the per-session sync records dialog. */
   onOpenRecords: (id: string, displayTitle: string) => void
   /** Section copy. */
@@ -134,8 +139,8 @@ function displayTime(iso: string): string {
 function sessionStatus(
   session: SessionSyncSelectionSessionView,
   t: Translate,
-): { state: StateDotState; label: string } | undefined {
-  if (session.conflicts > 0) return { state: 'error', label: t('sessionConflict', { count: session.conflicts }) }
+): { state: RowDotState; label: string } | undefined {
+  if (session.conflicts > 0) return { state: 'conflict', label: t('sessionConflict', { count: session.conflicts }) }
   if (!session.present) return { state: 'idle', label: t('sessionNotPresent') }
   return undefined
 }
@@ -150,12 +155,13 @@ function matchWarning(matches: number, t: Translate): string {
  * replaces on hover, and the menu itself.
  */
 function SessionRow({
-  session, now, closing, onCloseSync, onOpenRecords, t,
+  session, now, closing, onRemoveSync, onDeleteSession, onOpenRecords, t,
 }: {
   session: SessionSyncSelectionSessionView
   now: number
   closing: boolean
-  onCloseSync: (id: string) => void
+  onRemoveSync: (id: string, displayTitle: string) => void
+  onDeleteSession: (id: string, displayTitle: string) => void
   onOpenRecords: (id: string, displayTitle: string) => void
   t: Translate
 }) {
@@ -180,7 +186,9 @@ function SessionRow({
           // The dot is the row's only status channel, so it carries the words
           // the removed badge used to print.
           <span className={css.dot} role="img" aria-label={status.label}>
-            <StateDot state={status.state} />
+            {status.state === 'conflict'
+              ? <span className={css.conflictDot} aria-hidden="true" />
+              : <StateDot state={status.state} />}
           </span>
         )}
       </span>
@@ -195,12 +203,14 @@ function SessionRow({
           closeOnPointerLeave
           items={[
             { id: 'records', label: t('viewRecords') },
-            { id: 'close', label: t('closeSync'), danger: true, disabled: closing },
+            { id: 'remove', label: t('removeSync'), danger: true, disabled: closing },
+            { id: 'delete', label: t('deleteSession'), danger: true, disabled: closing },
           ]}
           onSelect={(id) => {
             setMenuOpen(false)
             if (id === 'records') onOpenRecords(session.id, title)
-            else if (id === 'close') onCloseSync(session.id)
+            else if (id === 'remove') onRemoveSync(session.id, title)
+            else if (id === 'delete') onDeleteSession(session.id, title)
           }}
           anchor={(
             <button
@@ -226,7 +236,7 @@ function SessionRow({
  * @returns the empty state, or the workspace groups with their session rows.
  */
 export function SyncSelectionTree({
-  selection, closing, onCloseSync, onOpenRecords, t,
+  selection, closing, onRemoveSync, onDeleteSession, onOpenRecords, t,
 }: SyncSelectionTreeProps) {
   const now = useNow()
   // Groups start expanded: the card's whole purpose is showing the selection,
@@ -287,7 +297,8 @@ export function SyncSelectionTree({
                     session={session}
                     now={now}
                     closing={closing === session.id}
-                    onCloseSync={onCloseSync}
+                    onRemoveSync={onRemoveSync}
+                    onDeleteSession={onDeleteSession}
                     onOpenRecords={onOpenRecords}
                     t={t}
                   />

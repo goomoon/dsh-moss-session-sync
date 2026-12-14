@@ -126,6 +126,8 @@ export class SyncSectionController {
         syncError: null,
         sessionError: null,
         cleaning: false,
+        attachmentPrompt: null,
+        attachmentError: null,
     });
     /**
      * The row menu's projection of the snapshot. Stable per source revision,
@@ -353,6 +355,70 @@ export class SyncSectionController {
         return undefined;
     }
     /**
+     * Remove one selected session from the shared sync set without deleting
+     * its local conversation. Re-reads the selection and status after the cycle.
+     * @param id - session to remove from sync.
+     * @returns the action result, or the failure message.
+     */
+    async removeFromSync(id) {
+        this.store.update((state) => {
+            state.sessionError = null;
+            state.optimistic = {
+                added: state.optimistic.added.filter(entry => entry !== id),
+                removed: state.optimistic.removed.includes(id) ? state.optimistic.removed : [...state.optimistic.removed, id],
+            };
+        });
+        let result;
+        try {
+            result = await this.api.removeFromSync(id);
+        }
+        catch (error) {
+            const message = messageOf(error);
+            this.store.update((state) => {
+                state.sessionError = message;
+                state.optimistic = {
+                    ...state.optimistic,
+                    removed: state.optimistic.removed.filter(entry => entry !== id),
+                };
+            });
+            return { error: message };
+        }
+        await Promise.all([this.refreshSelection(), this.refreshStatus()]);
+        return { result };
+    }
+    /**
+     * Delete a session (standard local action; also cross-device when selected).
+     * The host owns all checks and retries; the UI reports its returned state.
+     * @param id - session to delete.
+     * @returns the action result, or the failure message.
+     */
+    async deleteSession(id) {
+        this.store.update((state) => {
+            state.sessionError = null;
+            state.optimistic = {
+                added: state.optimistic.added.filter(entry => entry !== id),
+                removed: state.optimistic.removed.includes(id) ? state.optimistic.removed : [...state.optimistic.removed, id],
+            };
+        });
+        let result;
+        try {
+            result = await this.api.deleteSession(id);
+        }
+        catch (error) {
+            const message = messageOf(error);
+            this.store.update((state) => {
+                state.sessionError = message;
+                state.optimistic = {
+                    ...state.optimistic,
+                    removed: state.optimistic.removed.filter(entry => entry !== id),
+                };
+            });
+            return { error: message };
+        }
+        await Promise.all([this.refreshSelection(), this.refreshStatus()]);
+        return { result };
+    }
+    /**
      * One session's synchronization records, newest first. Unlike the page
      * reads this rejects: the dialog renders its own loading and error states.
      * @param id - session whose records to read.
@@ -404,11 +470,31 @@ export class SyncSectionController {
      * Run one sync cycle now and accept the answered status view.
      * @returns the failure message, or undefined once the cycle settled.
      */
-    async syncNow() {
+    async syncNow(imageDecisions) {
+        if (imageDecisions === undefined) {
+            const pendingImages = this.api.pendingImages;
+            if (typeof pendingImages === 'function') {
+                try {
+                    const pending = await pendingImages.call(this.api);
+                    if (pending.sessions.length > 0) {
+                        this.store.update((state) => {
+                            state.attachmentPrompt = pending.sessions;
+                            state.attachmentError = null;
+                        });
+                        await this.refreshStatus();
+                        return undefined;
+                    }
+                }
+                catch (error) {
+                    this.store.update((state) => { state.attachmentError = messageOf(error); });
+                    return messageOf(error);
+                }
+            }
+        }
         this.store.update((state) => { state.syncing = true; state.syncError = null; });
         let status;
         try {
-            status = await this.api.syncNow();
+            status = imageDecisions === undefined ? await this.api.syncNow() : await this.api.syncNow(imageDecisions);
         }
         catch (error) {
             const message = messageOf(error);
@@ -419,12 +505,70 @@ export class SyncSectionController {
             state.syncing = false;
             state.syncError = null;
             state.sync = status;
+            state.attachmentPrompt = null;
+            state.attachmentError = null;
         });
+        // A cycle that meets an undecided image skips that session and reports
+        // "awaiting-images". Re-read the pending list so the user can decide and
+        // run the deferred export immediately (for example on the first sync,
+        // before the repo selection is available for the pre-flight check).
+        if (imageDecisions === undefined && Object.values(status.sessionStates).includes('awaiting-images')) {
+            try {
+                const pending = await this.api.pendingImages();
+                if (pending.sessions.length > 0) {
+                    this.store.update((state) => { state.attachmentPrompt = pending.sessions; });
+                    await this.refreshStatus();
+                }
+            }
+            catch (error) {
+                this.store.update((state) => { state.attachmentError = messageOf(error); });
+            }
+        }
         // The manual cycle appended records and may have imported, adopted, or
         // dropped selection entries: the log and the tree follow it.
         await this.refreshLogs();
         await this.refreshSelection();
         return undefined;
+    }
+    /** One session's local/cloud conflict preview. */
+    async getConflict(id) {
+        return this.api.conflict(id);
+    }
+    /** Keep the whole local or cloud version and refresh the nearby views. */
+    async resolveConflict(id, input) {
+        const view = await this.api.resolveConflict(id, input);
+        await this.refreshStatus();
+        await this.refreshSelection();
+        return view;
+    }
+    /** Apply the user's image choices and continue the manual sync. */
+    async confirmImages(decisions) {
+        const failure = await this.syncNow(decisions);
+        if (failure !== undefined)
+            return failure;
+        return this.store.getSnapshot().attachmentError ?? undefined;
+    }
+    /** Close the image prompt without syncing. */
+    dismissImages() {
+        this.store.update((state) => { state.attachmentPrompt = null; state.attachmentError = null; });
+    }
+    /** Open the image confirmation dialog for sessions with unconfirmed images. */
+    async openImages() {
+        if (this.api.pendingImages === undefined)
+            return;
+        this.store.update((state) => { state.attachmentError = null; });
+        try {
+            const pending = await this.api.pendingImages();
+            if (pending.sessions.length === 0) {
+                await this.refreshStatus();
+                return;
+            }
+            this.store.update((state) => { state.attachmentPrompt = pending.sessions; });
+            await this.refreshStatus();
+        }
+        catch (error) {
+            this.store.update((state) => { state.attachmentError = messageOf(error); });
+        }
     }
     /**
      * Run one git-space cleanup now and accept the answered status view.

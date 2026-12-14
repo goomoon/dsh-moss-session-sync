@@ -1,0 +1,39 @@
+.dialog { width: 80vw !important; height: 80vh !important; max-width: none !important; max-height: none !important; overflow: hidden; gap: 0; padding-bottom: 16px; }
+.content { flex: 1 1 auto; min-height: 0; }
+.content > div:last-child { flex: 1 1 auto; min-height: 0; overflow: hidden; gap: 8px; }
+.hint { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); }
+.meta { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); }
+.error { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-state-error-primary); word-break: break-all; }
+.footerStatus { margin-right: auto; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); }
+.body { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 12px; flex: 1 1 auto; min-height: 0; }
+.sessions { display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow: hidden; padding: 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-base); }
+.sessionList { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; overflow-y: auto; }
+.sessionButton { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; gap: 6px; width: 100%; padding: 8px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-primary); font: inherit; text-align: left; cursor: pointer; }
+.sessionButton:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.sessionButton[data-selected="true"] { border-color: var(--dsw-alias-state-business-primary); background: var(--dsw-alias-bg-layer-1); }
+.sessionCheck { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 50%; font-size: 11px; color: var(--dsw-alias-state-success-primary); }
+.sessionName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.sessionCount { font-size: 11px; color: var(--dsw-alias-label-tertiary); }
+.panel { display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; overflow: hidden; padding: 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-base); }
+.panelHead { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.panelTitle { min-width: 0; }
+.heading { margin: 0 0 2px; font-size: 13px; font-weight: 600; color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }
+.batch { display: flex; flex-wrap: wrap; gap: 6px; }
+.imageList { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-right: 4px; }
+.imageRow { padding: 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-base); }
+.imageName { margin: 0 0 6px; font-size: 12px; font-weight: 500; color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.option { display: flex; align-items: flex-start; gap: 6px; min-width: 0; padding: 6px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-layer-1); cursor: pointer; }
+.option[data-selected="true"] { border-color: var(--dsw-alias-state-business-primary); background: var(--dsw-alias-bg-layer-3); }
+.option[data-disabled="true"] { opacity: 0.55; cursor: not-allowed; }
+.optionBody { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 auto; }
+.thumbnail { display: block; width: 100%; height: 110px; object-fit: contain; border-radius: 4px; background: var(--dsw-alias-bg-base); }
+.missing { display: flex; align-items: center; justify-content: center; width: 100%; height: 110px; padding: 6px; border-radius: 4px; background: var(--dsw-alias-bg-base); font-size: 11px; color: var(--dsw-alias-label-tertiary); text-align: center; box-sizing: border-box; }
+.optionText { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.optionLabel { font-size: 12px; font-weight: 500; color: var(--dsw-alias-label-primary); }
+@media (max-width: 760px) {
+  .body { grid-template-columns: 1fr; overflow-y: auto; }
+  .sessions { max-height: 140px; }
+  .panel { overflow: visible; }
+  .imageList { overflow: visible; }
+}

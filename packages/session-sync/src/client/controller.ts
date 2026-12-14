@@ -25,7 +25,8 @@ import type { ObservableSnapshot } from './store.ts'
 // Type-only: the shared configuration form of one Host plugin entry.
 import type { ConfigForm, ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {
-  SessionSyncRecord, SessionSyncSelectionView, SessionSyncStatusView, SyncLogEntry,
+  SessionSyncConflictView, SessionSyncPendingImageSessionView, SessionSyncRecord, SessionSyncSessionActionView,
+  SessionSyncSelectionView, SessionSyncStatusView, SyncLogEntry,
 } from '../api.ts'
 import type { SyncApi } from './api.ts'
 
@@ -91,6 +92,10 @@ export interface SyncSectionState {
   sessionError: string | null
   /** A manual git-space cleanup is awaiting the host pass. */
   cleaning: boolean
+  /** Sessions whose images await an original/placeholder choice before a manual sync. */
+  attachmentPrompt: SessionSyncPendingImageSessionView[] | null
+  /** Failure of the pending-image check. */
+  attachmentError: string | null
 }
 
 /** What one session-row menu entry decides from. */
@@ -201,6 +206,8 @@ export class SyncSectionController {
     syncError: null,
     sessionError: null,
     cleaning: false,
+    attachmentPrompt: null,
+    attachmentError: null,
   })
 
   /**
@@ -427,6 +434,70 @@ export class SyncSectionController {
   }
 
   /**
+   * Remove one selected session from the shared sync set without deleting
+   * its local conversation. Re-reads the selection and status after the cycle.
+   * @param id - session to remove from sync.
+   * @returns the action result, or the failure message.
+   */
+  async removeFromSync(id: string): Promise<{ result?: SessionSyncSessionActionView; error?: string }> {
+    this.store.update((state) => {
+      state.sessionError = null
+      state.optimistic = {
+        added: state.optimistic.added.filter(entry => entry !== id),
+        removed: state.optimistic.removed.includes(id) ? state.optimistic.removed : [...state.optimistic.removed, id],
+      }
+    })
+    let result: SessionSyncSessionActionView
+    try {
+      result = await this.api.removeFromSync(id)
+    } catch (error) {
+      const message = messageOf(error)
+      this.store.update((state) => {
+        state.sessionError = message
+        state.optimistic = {
+          ...state.optimistic,
+          removed: state.optimistic.removed.filter(entry => entry !== id),
+        }
+      })
+      return { error: message }
+    }
+    await Promise.all([this.refreshSelection(), this.refreshStatus()])
+    return { result }
+  }
+
+  /**
+   * Delete a session (standard local action; also cross-device when selected).
+   * The host owns all checks and retries; the UI reports its returned state.
+   * @param id - session to delete.
+   * @returns the action result, or the failure message.
+   */
+  async deleteSession(id: string): Promise<{ result?: SessionSyncSessionActionView; error?: string }> {
+    this.store.update((state) => {
+      state.sessionError = null
+      state.optimistic = {
+        added: state.optimistic.added.filter(entry => entry !== id),
+        removed: state.optimistic.removed.includes(id) ? state.optimistic.removed : [...state.optimistic.removed, id],
+      }
+    })
+    let result: SessionSyncSessionActionView
+    try {
+      result = await this.api.deleteSession(id)
+    } catch (error) {
+      const message = messageOf(error)
+      this.store.update((state) => {
+        state.sessionError = message
+        state.optimistic = {
+          ...state.optimistic,
+          removed: state.optimistic.removed.filter(entry => entry !== id),
+        }
+      })
+      return { error: message }
+    }
+    await Promise.all([this.refreshSelection(), this.refreshStatus()])
+    return { result }
+  }
+
+  /**
    * One session's synchronization records, newest first. Unlike the page
    * reads this rejects: the dialog renders its own loading and error states.
    * @param id - session whose records to read.
@@ -479,11 +550,30 @@ export class SyncSectionController {
    * Run one sync cycle now and accept the answered status view.
    * @returns the failure message, or undefined once the cycle settled.
    */
-  async syncNow(): Promise<string | undefined> {
+  async syncNow(imageDecisions?: Record<string, string>): Promise<string | undefined> {
+    if (imageDecisions === undefined) {
+      const pendingImages = (this.api as Partial<SyncApi>).pendingImages
+      if (typeof pendingImages === 'function') {
+        try {
+          const pending = await pendingImages.call(this.api)
+          if (pending.sessions.length > 0) {
+            this.store.update((state) => {
+              state.attachmentPrompt = pending.sessions
+              state.attachmentError = null
+            })
+            await this.refreshStatus()
+            return undefined
+          }
+        } catch (error) {
+          this.store.update((state) => { state.attachmentError = messageOf(error) })
+          return messageOf(error)
+        }
+      }
+    }
     this.store.update((state) => { state.syncing = true; state.syncError = null })
     let status: SessionSyncStatusView
     try {
-      status = await this.api.syncNow()
+      status = imageDecisions === undefined ? await this.api.syncNow() : await this.api.syncNow(imageDecisions)
     } catch (error) {
       const message = messageOf(error)
       this.store.update((state) => { state.syncing = false; state.syncError = message })
@@ -493,12 +583,73 @@ export class SyncSectionController {
       state.syncing = false
       state.syncError = null
       state.sync = status
+      state.attachmentPrompt = null
+      state.attachmentError = null
     })
+    // A cycle that meets an undecided image skips that session and reports
+    // "awaiting-images". Re-read the pending list so the user can decide and
+    // run the deferred export immediately (for example on the first sync,
+    // before the repo selection is available for the pre-flight check).
+    if (imageDecisions === undefined && Object.values(status.sessionStates).includes('awaiting-images')) {
+      try {
+        const pending = await this.api.pendingImages()
+        if (pending.sessions.length > 0) {
+          this.store.update((state) => { state.attachmentPrompt = pending.sessions })
+          await this.refreshStatus()
+        }
+      } catch (error) {
+        this.store.update((state) => { state.attachmentError = messageOf(error) })
+      }
+    }
     // The manual cycle appended records and may have imported, adopted, or
     // dropped selection entries: the log and the tree follow it.
     await this.refreshLogs()
     await this.refreshSelection()
     return undefined
+  }
+
+  /** One session's local/cloud conflict preview. */
+  async getConflict(id: string): Promise<SessionSyncConflictView> {
+    return this.api.conflict(id)
+  }
+
+  /** Keep the whole local or cloud version and refresh the nearby views. */
+  async resolveConflict(id: string, input: {
+    choice: 'local' | 'cloud'; localFingerprint: string; remoteFingerprint: string
+  }): Promise<SessionSyncConflictView> {
+    const view = await this.api.resolveConflict(id, input)
+    await this.refreshStatus()
+    await this.refreshSelection()
+    return view
+  }
+
+  /** Apply the user's image choices and continue the manual sync. */
+  async confirmImages(decisions: Record<string, string>): Promise<string | undefined> {
+    const failure = await this.syncNow(decisions)
+    if (failure !== undefined) return failure
+    return this.store.getSnapshot().attachmentError ?? undefined
+  }
+
+  /** Close the image prompt without syncing. */
+  dismissImages(): void {
+    this.store.update((state) => { state.attachmentPrompt = null; state.attachmentError = null })
+  }
+
+  /** Open the image confirmation dialog for sessions with unconfirmed images. */
+  async openImages(): Promise<void> {
+    if ((this.api as Partial<SyncApi>).pendingImages === undefined) return
+    this.store.update((state) => { state.attachmentError = null })
+    try {
+      const pending = await this.api.pendingImages()
+      if (pending.sessions.length === 0) {
+        await this.refreshStatus()
+        return
+      }
+      this.store.update((state) => { state.attachmentPrompt = pending.sessions })
+      await this.refreshStatus()
+    } catch (error) {
+      this.store.update((state) => { state.attachmentError = messageOf(error) })
+    }
   }
 
   /**

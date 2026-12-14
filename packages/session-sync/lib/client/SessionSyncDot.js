@@ -6,9 +6,10 @@ import { jsx as _jsx } from "react/jsx-runtime";
  *
  * Colors: green = the last cycle exported this session; yellow = the turn is
  * closed and waiting for the next cycle; blue = a turn is running right now
- * (the log is open, so nothing can be exported yet); red = the last cycle
- * failed for this session. The dot disappears for sessions outside the sync
- * set — an unselected session is none of this plugin's business.
+ * (the log is open, so nothing can be exported yet); purple = local and cloud
+ * diverged and need a whole-version choice; red = the last cycle failed for
+ * this session. The dot disappears for sessions outside the sync set — an
+ * unselected session is none of this plugin's business.
  *
  * It never fetches on its own: the footer polls the status view and this
  * component renders off the same snapshot, so a sidebar with N rows still
@@ -16,7 +17,7 @@ import { jsx as _jsx } from "react/jsx-runtime";
  * @module dsh-moss-session-sync/client/SessionSyncDot
  */
 import { useEffect } from 'react';
-import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives';
+import { IconBranchOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives';
 /** Dot colors, one per state. */
 const COLORS = {
     unselected: '#9ca3af',
@@ -24,6 +25,8 @@ const COLORS = {
     pending: '#d97706',
     unclosed: '#2563eb',
     error: '#dc2626',
+    conflict: '#9333ea',
+    'awaiting-images': '#d97706',
 };
 /** Copy key per state. */
 const LABELS = {
@@ -32,6 +35,8 @@ const LABELS = {
     pending: 'dotPending',
     unclosed: 'dotUnclosed',
     error: 'dotError',
+    conflict: 'dotConflict',
+    'awaiting-images': 'dotAwaitingImages',
 };
 /**
  * One shared status refresh per window, however many rows render a dot. The
@@ -61,7 +66,7 @@ function displayTime(iso) {
  * @returns the dot, or nothing when the session is outside the sync set.
  */
 export function SessionSyncDot(props) {
-    const { controller, useSnapshot, t } = props;
+    const { controller, useSnapshot, t, requestConflict, requestImages } = props;
     // The outlet can render before the slot's inject face lands.
     if (controller === undefined || useSnapshot === undefined || t === undefined)
         return null;
@@ -78,14 +83,42 @@ export function SessionSyncDot(props) {
         time: state.sync.lastSyncAt === undefined ? '' : displayTime(state.sync.lastSyncAt),
         message: state.sync.lastError ?? '',
     });
-    return (_jsx(Tooltip, { label: label, side: "bottom", align: "end", delayMs: 300, portal: true, children: _jsx("span", { role: "img", "aria-label": label, style: {
-                display: 'inline-block',
-                width: 6,
-                height: 6,
-                borderRadius: '50%',
-                background: COLORS[kind],
-                marginInlineEnd: 6,
-                flex: '0 0 auto',
-            } }) }));
+    if (kind === 'conflict') {
+        return (_jsx("span", { style: { display: 'inline-flex', alignItems: 'center', flex: '0 0 auto', marginInlineEnd: 6 }, children: _jsx(Tooltip, { label: requestConflict === undefined ? label : t('resolveConflict'), side: "bottom", align: "end", delayMs: 300, portal: true, children: requestConflict === undefined ? (_jsx("span", { role: "img", "aria-label": label, style: { display: 'inline-flex', color: COLORS.conflict, flex: '0 0 auto' }, children: _jsx(IconBranchOutlineRegular, { size: 14 }) })) : (_jsx("button", { type: "button", "aria-label": t('resolveConflict'), onClick: (event) => {
+                        event.stopPropagation();
+                        requestConflict(sessionId, props.session?.title ?? sessionId);
+                    }, style: {
+                        border: 'none',
+                        borderRadius: 4,
+                        background: 'transparent',
+                        color: COLORS.conflict,
+                        width: 18,
+                        height: 18,
+                        padding: 0,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        cursor: 'pointer',
+                        flex: '0 0 auto',
+                    }, children: _jsx(IconBranchOutlineRegular, { size: 14 }) })) }) }));
+    }
+    if (kind === 'awaiting-images' && requestImages !== undefined) {
+        return (_jsx("span", { style: { display: 'inline-flex', alignItems: 'center', flex: '0 0 auto', marginInlineEnd: 6 }, children: _jsx(Tooltip, { label: label, side: "bottom", align: "end", delayMs: 300, portal: true, children: _jsx("button", { type: "button", "aria-label": t('resolveImages'), onClick: (event) => {
+                        event.stopPropagation();
+                        requestImages();
+                    }, style: {
+                        border: 'none', borderRadius: '50%', background: 'transparent', width: 14, height: 14,
+                        padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
+                    }, children: _jsx("span", { style: { display: 'inline-block', width: 8, height: 8, borderRadius: '50%', background: COLORS[kind] } }) }) }) }));
+    }
+    return (_jsx("span", { style: { display: 'inline-flex', alignItems: 'center', flex: '0 0 auto' }, children: _jsx(Tooltip, { label: label, side: "bottom", align: "end", delayMs: 300, portal: true, children: _jsx("span", { role: "img", "aria-label": label, style: {
+                    display: 'inline-block',
+                    width: 8,
+                    height: 8,
+                    borderRadius: '50%',
+                    background: COLORS[kind],
+                    marginInlineEnd: 6,
+                    flex: '0 0 auto',
+                } }) }) }));
 }
 //# sourceMappingURL=SessionSyncDot.js.map

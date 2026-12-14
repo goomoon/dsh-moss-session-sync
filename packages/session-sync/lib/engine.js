@@ -27,9 +27,9 @@
  * pending list, where they wait for the user to create a matching local
  * workspace. Nothing is ever imported without a placement.
  *
- * Selection convergence: `sync.json` is a whole-set snapshot, not a grow-only
- * union like `archived.json`, because a union could never express closing
- * sync. Two rules make the snapshot convergent without any oscillation:
+ * Selection convergence: `sync.json` is a whole-set snapshot because a union
+ * could never express closing sync. Two rules make the snapshot convergent
+ * without any oscillation:
  *
  * - **A local edit publishes; otherwise this machine adopts.** Each machine
  *   keeps a sync anchor (the selection it actually applied last cycle plus the
@@ -72,17 +72,10 @@
  * are stale snapshots from an older plugin; the owning machine replaces them
  * with its closed log).
  *
- * Archive policy: the harness archive set (sessions hidden from every
- * grouping surface) is machine-local and grow-only, so each workspace's
- * `archived.json` carries the union of every machine's archive marks.
- * Imports apply the repo's marks to locally held sessions; exports union
- * this machine's marks back. The grow-only contract on both sides makes the
- * union convergent — the repo file is a CRDT, never a merge conflict. An
- * archived session is retired from git: its artifact is deleted from the repo
- * (the local copy stays untouched). The archive list stays separate from
- * `sync.json` because it only decides what is hidden, while the selection
- * decides what is synchronized, and an id can be marked archived by a machine
- * that never selected it.
+ * Archive policy: harness archiving is a machine-local hide-only operation,
+ * exactly like the harness default. The sync engine neither reads nor writes
+ * `archived.json`; old archive files in the repo are left untouched and do
+ * not affect selection, import, export, or cleanup.
  *
  * Record policy: every real transfer appends one record to the session's
  * `records.json` — which machine, when, which direction, how many events, how
@@ -101,7 +94,8 @@
 import { createHash } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { SessionId, interruptedTurnClosers } from '@deepseek-ai/dsh-session';
-import { ARCHIVE_NAME, MANIFEST_NAME, WORKSPACES_DIR, archiveRepoPath, conflictRepoPath, manifestRepoPath, mergeRecords, parseArchiveList, parseManifest, parsePortableSession, parseRecords, parseSelection, recordsRepoPath, selectionRepoPath, serializeArchiveList, serializeManifest, serializePortableSession, serializeRecords, serializeSelection, sessionIdFromFilename, sessionRepoPath, workspaceRepoDir, } from "./format.js";
+import { CONFLICTS_DIR, DELETIONS_NAME, MANIFEST_NAME, WORKSPACES_DIR, conflictRepoPath, deletionsRepoPath, manifestRepoPath, mergeDeletions, mergeRecords, parseDeletions, parseManifest, parsePortableSession, parseRecords, parseSelection, recordsRepoPath, selectionRepoPath, serializeDeletions, serializeManifest, serializePortableSession, serializeRecords, serializeSelection, sessionIdFromFilename, sessionRepoPath, workspaceRepoDir, } from "./format.js";
+import { DECISIONS_PATH, PLACEHOLDER_ID, PLACEHOLDER_PNG, attachmentRepoPath, collectImageRefs, isPlaceholderRef, parseAttachmentDecisions, placeholderRef, repairAttachmentRepoPath, rewriteImageRefs, serializeAttachmentDecisions, } from "./attachments.js";
 /** Ids from `ids` that are absent from `known`, in their original order. */
 function absentFrom(ids, known) {
     return ids.filter(id => !known.has(id));
@@ -122,19 +116,18 @@ function sameIds(left, right) {
  * selection, and the anchor they last agreed on. Pure and total: the cycle
  * feeds the decision to the mirror write and the repo writes, so the
  * convergence rules stay testable on their own.
- * @param input - the repo's ids, the local set, the anchor, and both archive sets.
+ * @param input - the repo's ids, the local set, the anchor, and deletion tombstones.
  * @returns the selection this cycle mirrors, publishes, and retires.
  */
 export function decideSelectionSync(input) {
-    const repoIds = input.repoIds === undefined ? [] : [...input.repoIds];
+    const deleted = new Set((input.deletedIds ?? []).map(String));
+    const repoIds = (input.repoIds === undefined ? [] : [...input.repoIds]).filter(id => !deleted.has(String(id)));
     const repoSet = new Set(repoIds);
-    const localIds = [...input.localIds];
+    const localIds = [...input.localIds].filter(id => !deleted.has(String(id)));
     const localSet = new Set(localIds);
-    const anchorIds = input.anchor?.syncedIds.map(String) ?? [];
+    const anchorIds = (input.anchor?.syncedIds.map(String) ?? []).filter(id => !deleted.has(id));
     const anchorKnown = input.anchor !== undefined;
-    const owned = new Set(input.anchor?.ownedIds.map(String) ?? []);
-    const repoArchived = new Set(input.repoArchivedIds.map(String));
-    const archived = new Set([...input.archivedIds.map(String), ...repoArchived]);
+    const owned = new Set((input.anchor?.ownedIds.map(String) ?? []).filter(id => !deleted.has(id)));
     // Selections this machine added here; after the cycle it owns them and may
     // drop them again (that is what makes a later "close sync" a publishable
     // removal).
@@ -148,7 +141,7 @@ export function decideSelectionSync(input) {
         // cycle would adopt.
         const unselected = absentFrom(localIds, repoSet);
         const adoptedIds = absentFrom(repoIds, localSet);
-        const published = [...repoIds, ...unselected].filter(id => !archived.has(id));
+        const published = [...repoIds, ...unselected];
         return {
             publish: unselected.length > 0 && !sameIds(published, repoIds),
             canSweep: false,
@@ -174,23 +167,19 @@ export function decideSelectionSync(input) {
             canSweep: repoIds.length > 0,
             selectedIds: repoIds,
             adoptedIds: absentFrom(repoIds, localSet),
-            // An archived id needs no local drop: the host keeps archival and the
-            // selection exclusive, and the sweep owns its artifact.
-            droppedIds: droppedByRepo.filter(id => localSet.has(id) && !archived.has(id)),
+            droppedIds: droppedByRepo.filter(id => localSet.has(id)),
             publishedIds: repoIds,
             retiredIds: [],
             ownedIds: [...new Set([...ownedNext, ...repoIds])],
         };
     }
     // A local edit publishes: this machine's selections, plus the repo entries it
-    // never held (another machine's, which a local edit must not remove), minus
-    // anything archived. The entries it did hold and just dropped are exactly
+    // never held (another machine's, which a local edit must not remove). The entries it did hold and just dropped are exactly
     // what leaves the repo — recomputing them from the repo would undo the edit.
     const droppedLocally = removableOf(absentFrom(anchorIds, localSet), owned);
     const keptElsewhere = absentFrom(repoIds, new Set(anchorIds));
     const addedLocally = absentFrom(localIds, repoSet);
-    const published = [...new Set([...localIds, ...keptElsewhere, ...addedLocally])]
-        .filter(id => !archived.has(id));
+    const published = [...new Set([...localIds, ...keptElsewhere, ...addedLocally])];
     return {
         publish: true,
         canSweep: true,
@@ -199,15 +188,66 @@ export function decideSelectionSync(input) {
         droppedIds: [],
         publishedIds: published,
         // Retiring is exactly "this machine had it and dropped it": an id that
-        // never entered the anchor was never this machine's to retire, and the
-        // archive sweep owns the ids archived here.
-        retiredIds: droppedLocally.filter(id => !archived.has(id)),
+        // never entered the anchor was never this machine's to retire.
+        retiredIds: droppedLocally,
         ownedIds: ownedNext,
     };
 }
-/** Whether two decoded events carry identical content at one seq. */
+/** Canonical event form for content comparison: volatile seeds and placeholder refs are normalized. */
+function canonicalEvent(event) {
+    const normalize = (value) => {
+        if (Array.isArray(value))
+            return value.map(normalize);
+        if (typeof value !== 'object' || value === null)
+            return value;
+        const record = value;
+        if (record.type === 'image' && typeof record.attachment === 'object' && record.attachment !== null) {
+            const ref = record.attachment;
+            if (ref.attachmentId === PLACEHOLDER_ID) {
+                return {
+                    ...record,
+                    attachment: {
+                        canonicalId: typeof ref.originalAttachmentId === 'string'
+                            ? ref.originalAttachmentId
+                            : `placeholder:${String(ref.name ?? '')}`,
+                        name: ref.name ?? '',
+                        width: ref.originalDimensions?.width ?? ref.width,
+                        height: ref.originalDimensions?.height ?? ref.height,
+                    },
+                };
+            }
+            if (typeof ref.attachmentId === 'string') {
+                const originalDimensions = ref.originalDimensions;
+                return {
+                    ...record,
+                    attachment: {
+                        canonicalId: ref.attachmentId,
+                        name: ref.name ?? '',
+                        width: originalDimensions?.width ?? ref.width,
+                        height: originalDimensions?.height ?? ref.height,
+                    },
+                };
+            }
+        }
+        let changed = false;
+        const next = {};
+        for (const [key, child] of Object.entries(record)) {
+            const normalized = normalize(child);
+            next[key] = normalized;
+            if (normalized !== child)
+                changed = true;
+        }
+        return changed ? next : record;
+    };
+    if (event.type === 'session/end-seed') {
+        const { time: _time, ...rest } = event;
+        return JSON.stringify(normalize(rest));
+    }
+    return JSON.stringify(normalize(event));
+}
+/** Whether two decoded events carry identical sync content at one seq. */
 function sameEvent(left, right) {
-    return JSON.stringify(left) === JSON.stringify(right);
+    return canonicalEvent(left) === canonicalEvent(right);
 }
 /**
  * Compare two candidate logs of one session by the append-only contract.
@@ -233,6 +273,22 @@ export function compareLogs(local, remote) {
 /** Error message from any thrown value. */
 function messageOf(error) {
     return error instanceof Error ? error.message : String(error);
+}
+/**
+ * Remove every conflict copy of one session after its local and cloud logs
+ * are no longer divergent. A copy can otherwise outlive the divergence it
+ * recorded — for example after the other machine rewrote its placeholder
+ * references — and keep painting a false conflict marker.
+ */
+async function clearConflictCopies(deps, key, id) {
+    const probe = conflictRepoPath(key, id, 'host');
+    const dir = probe.slice(0, probe.lastIndexOf('/'));
+    const prefix = `${String(id)}-`;
+    for (const filename of await deps.fs.listFiles(dir)) {
+        if (filename.startsWith(prefix) && filename.endsWith('.jsonl')) {
+            await deps.fs.deleteRepoFile(`${dir}/${filename}`);
+        }
+    }
 }
 /** Whether two directory spellings canonicalize to the same directory. */
 async function samePath(left, right) {
@@ -421,6 +477,7 @@ async function importSession(deps, key, workspace, id, result, recordConflict) {
     const host = deps.fs.hostname;
     const local = await deps.persistence.inspect(id);
     if (local === undefined) {
+        await ensureLocalAttachments(deps, portable.events);
         await deps.persistence.create(portable);
         await attachSession(deps, workspace, id, result);
         await warmSession(deps, id);
@@ -437,6 +494,7 @@ async function importSession(deps, key, workspace, id, result, recordConflict) {
         const conflictPath = conflictRepoPath(key, id, deps.fs.hostname);
         await deps.fs.writeRepoFile(conflictPath, remoteText);
         recordConflict(conflictPath);
+        result.sessionOutcomes[String(id)] = 'conflict';
         deps.logger.warn(`session sync: divergent logs for ${key}/${String(id)} preserved at ${conflictPath}`);
         await recordTransfer(deps, key, id, {
             host, at: now, direction: 'pull', events: 0, result: 'conflict',
@@ -445,7 +503,9 @@ async function importSession(deps, key, workspace, id, result, recordConflict) {
     }
     if (relation === 'local-prefix') {
         const appended = portable.events.slice(localEvents.length);
+        await ensureLocalAttachments(deps, portable.events);
         await deps.persistence.append(id, appended);
+        await clearConflictCopies(deps, key, id);
         await attachSession(deps, workspace, id, result);
         await warmSession(deps, id);
         result.imported += 1;
@@ -456,134 +516,8 @@ async function importSession(deps, key, workspace, id, result, recordConflict) {
         return true;
     }
     // equal or remote-prefix: local state already carries everything the repo has.
+    await clearConflictCopies(deps, key, id);
     return false;
-}
-/** Session headers this machine holds under one directory. */
-async function heldIdsAtPath(deps, path) {
-    const held = new Set();
-    for (const header of await deps.persistence.list()) {
-        if (header.cwd === undefined)
-            continue;
-        if (!(await samePath(header.cwd, path)))
-            continue;
-        held.add(String(header.id));
-    }
-    return held;
-}
-/**
- * Apply one repo workspace's archive list to this machine: every id the repo
- * marks archived that this machine stores under the matched path joins the
- * registry-global archive set, hiding it from every grouping surface. The
- * harness archive set is grow-only, so applying a mark can never resurrect a
- * session another machine hid. Ids this machine does not hold are skipped —
- * the registry rejects archiving unknown sessions — and per-id failures are
- * contained exactly like attach failures.
- * @param deps - services, settings, filesystem, and git surfaces.
- * @param key - repo workspace key.
- * @param workspace - the matched local workspace.
- * @param result - the cycle outcome.
- */
-async function applyArchivedSessions(deps, key, workspace, result) {
-    if (deps.workspaces === undefined)
-        return;
-    const text = await deps.fs.readRepoFile(archiveRepoPath(key));
-    if (text === undefined)
-        return;
-    let archived;
-    try {
-        archived = parseArchiveList(text);
-    }
-    catch (error) {
-        result.errors.push(`${key}/${ARCHIVE_NAME}: ${messageOf(error)}`);
-        deps.logger.warn(`session sync: skipping unparsable archive list ${key}: ${messageOf(error)}`);
-        return;
-    }
-    if (archived.length === 0)
-        return;
-    const held = await heldIdsAtPath(deps, workspace.path);
-    const already = new Set(deps.workspaces.archivedSessionIds().map(String));
-    for (const id of archived) {
-        const raw = String(id);
-        if (!held.has(raw) || already.has(raw))
-            continue;
-        try {
-            await deps.workspaces.archiveSession(id);
-            result.archived += 1;
-        }
-        catch (error) {
-            result.errors.push(`archive ${raw} in "${workspace.path}" failed: ${messageOf(error)}`);
-            deps.logger.warn(`session sync: archive "${raw}" failed: ${messageOf(error)}`);
-        }
-    }
-}
-/**
- * Union this machine's archived marks for one workspace into the repo archive
- * list. Membership is attributed two ways: the session is stored under the
- * matched path, or its repo artifact still sits under this key — an archived
- * session deleted locally keeps its repo file, so its mark must keep
- * travelling. Matching the harness archive set, the repo list only ever grows,
- * so a plain union is convergent and conflict-free; the file is written only
- * when this machine contributes something new.
- * @param deps - services, settings, filesystem, and git surfaces.
- * @param key - repo workspace key.
- * @param held - session ids this machine stores under the matched path.
- * @param result - the cycle outcome.
- */
-async function exportArchivedSessions(deps, key, held, result) {
-    if (deps.workspaces === undefined)
-        return;
-    const localArchived = new Set(deps.workspaces.archivedSessionIds().map(String));
-    if (localArchived.size === 0)
-        return;
-    const repoIds = new Set((await deps.fs.listFiles(workspaceRepoDir(key)))
-        .flatMap(filename => {
-        const id = sessionIdFromFilename(filename);
-        return id === undefined ? [] : [String(id)];
-    }));
-    const additions = [...localArchived].filter(id => held.has(id) || repoIds.has(id));
-    if (additions.length === 0)
-        return;
-    const archivePath = archiveRepoPath(key);
-    let remote = [];
-    const remoteText = await deps.fs.readRepoFile(archivePath);
-    if (remoteText !== undefined) {
-        try {
-            remote = parseArchiveList(remoteText);
-        }
-        catch (error) {
-            result.errors.push(`${key}/${ARCHIVE_NAME}: repo archive list unparsable, overwriting (${messageOf(error)})`);
-        }
-    }
-    const merged = new Set([...remote.map(String), ...additions]);
-    if (remoteText !== undefined && remote.length === merged.size && remote.every(id => merged.has(String(id)))) {
-        return;
-    }
-    await deps.fs.writeRepoFile(archivePath, serializeArchiveList([...merged].map(raw => SessionId(raw))));
-}
-/**
- * Delete one repo workspace's artifacts for sessions this machine archived,
- * together with their record files. The local session copy is never touched —
- * only the git worktree file goes away, reclaiming repo space on the next
- * push. Attribution is by file name alone: `listFiles` reports what sits under
- * this key, and every archived id found there is deleted. Missing files are a
- * no-op; per-file failures are contained like every other session-level
- * failure.
- * @param deps - services, settings, filesystem, and git surfaces.
- * @param key - repo workspace key.
- * @param result - the cycle outcome.
- */
-async function deleteArchivedRepoFiles(deps, key, result) {
-    if (deps.workspaces === undefined)
-        return;
-    const archived = new Set(deps.workspaces.archivedSessionIds().map(String));
-    if (archived.size === 0)
-        return;
-    for (const filename of await deps.fs.listFiles(workspaceRepoDir(key))) {
-        const id = sessionIdFromFilename(filename);
-        if (id === undefined || !archived.has(String(id)))
-            continue;
-        await removeArtifact(deps, key, id, result, 'deleted');
-    }
 }
 /**
  * Delete one session's repo files: its artifact and its record history.
@@ -604,6 +538,255 @@ async function removeArtifact(deps, key, id, result, counter) {
         deps.logger.warn(`session sync: delete ${key}/${String(id)} failed: ${messageOf(error)}`);
     }
 }
+/** Attachment ids (including placeholder originals) referenced by a log. */
+function attachmentKeysOf(events) {
+    const keys = new Set();
+    for (const ref of collectImageRefs(events)) {
+        keys.add(ref.attachmentId);
+        if (ref.originalAttachmentId !== undefined)
+            keys.add(ref.originalAttachmentId);
+    }
+    return keys;
+}
+/** Remove every conflict copy of one session across all workspace directories. */
+async function clearAllConflictCopies(deps, id) {
+    const prefix = `${String(id)}-`;
+    for (const key of await deps.fs.listDirs(CONFLICTS_DIR)) {
+        const dir = `${CONFLICTS_DIR}/${key}`;
+        for (const filename of await deps.fs.listFiles(dir)) {
+            if (filename.startsWith(prefix) && filename.endsWith('.jsonl')) {
+                await deps.fs.deleteRepoFile(`${dir}/${filename}`);
+            }
+        }
+    }
+}
+/**
+ * Delete local sessions whose tombstones are known and still stored here.
+ * A session another user has open is left for a later cycle. Attachments are
+ * removed only when every remaining local session was readable and none of
+ * them references the object.
+ */
+async function deleteTombstonedLocalSessions(deps, entries, result) {
+    if (entries.length === 0)
+        return;
+    const headers = await deps.persistence.list();
+    const held = new Set(headers.map(header => String(header.id)));
+    const targets = entries.filter(entry => held.has(String(entry.id)));
+    if (targets.length === 0)
+        return;
+    if (deps.persistence.deleteSession === undefined) {
+        result.localDeletePending += targets.length;
+        return;
+    }
+    const refsBySession = new Map();
+    let refsComplete = deps.fs.deleteLocalAttachment !== undefined;
+    if (refsComplete) {
+        for (const header of headers) {
+            try {
+                const portable = await deps.persistence.inspect(header.id);
+                if (portable === undefined)
+                    continue;
+                refsBySession.set(String(header.id), attachmentKeysOf(portable.events));
+            }
+            catch (error) {
+                if (!targets.some(entry => String(entry.id) === String(header.id))) {
+                    refsComplete = false;
+                    result.errors.push(`delete ${String(header.id)}: cannot verify local attachment references (${messageOf(error)})`);
+                    break;
+                }
+            }
+        }
+    }
+    const actuallyDeleted = new Set();
+    for (const entry of targets) {
+        const raw = String(entry.id);
+        try {
+            const outcome = await deps.persistence.deleteSession(SessionId(raw));
+            if (outcome === 'deleted') {
+                result.localDeleted += 1;
+                actuallyDeleted.add(raw);
+            }
+            else if (outcome === 'busy') {
+                result.localDeletePending += 1;
+            }
+        }
+        catch (error) {
+            result.localDeletePending += 1;
+            result.errors.push(`delete local session ${raw} failed: ${messageOf(error)}`);
+            deps.logger.warn(`session sync: delete local session ${raw} failed: ${messageOf(error)}`);
+        }
+    }
+    if (!refsComplete || actuallyDeleted.size === 0 || deps.fs.deleteLocalAttachment === undefined)
+        return;
+    const removed = new Set();
+    for (const id of actuallyDeleted) {
+        for (const key of refsBySession.get(id) ?? [])
+            removed.add(key);
+    }
+    const kept = new Set();
+    for (const header of headers) {
+        if (actuallyDeleted.has(String(header.id)))
+            continue;
+        for (const key of refsBySession.get(String(header.id)) ?? [])
+            kept.add(key);
+    }
+    for (const key of removed) {
+        if (kept.has(key) || key === PLACEHOLDER_ID)
+            continue;
+        try {
+            await deps.fs.deleteLocalAttachment(key);
+        }
+        catch (error) {
+            result.errors.push(`delete local attachment ${key} failed: ${messageOf(error)}`);
+        }
+    }
+}
+/** Whether a conflict-copy filename belongs to one of the deleted session ids. */
+function conflictCopyBelongsToDead(filename, dead) {
+    if (!filename.endsWith('.jsonl'))
+        return false;
+    for (const id of dead) {
+        if (filename.startsWith(`${id}-`))
+            return true;
+    }
+    return false;
+}
+/**
+ * Remove repo artifacts, records, conflict copies, and exclusively-referenced
+ * attachments for selected-away sessions and permanent tombstones.
+ */
+async function sweepRemovedResources(deps, decision, tombstones, result, decisions) {
+    const retired = new Set(decision.canSweep ? decision.retiredIds : []);
+    const dead = new Set([...retired, ...tombstones]);
+    if (dead.size === 0)
+        return;
+    const removedRefs = new Set();
+    for (const key of await deps.fs.listDirs(WORKSPACES_DIR)) {
+        const files = await deps.fs.listFiles(workspaceRepoDir(key));
+        for (const filename of files) {
+            const id = sessionIdFromFilename(filename);
+            if (id === undefined || !dead.has(String(id)))
+                continue;
+            if (filename.endsWith('.jsonl')) {
+                const text = await deps.fs.readRepoFile(sessionRepoPath(key, id));
+                if (text !== undefined) {
+                    try {
+                        const refs = attachmentKeysOf(parsePortableSession(text, key).events);
+                        for (const ref of refs)
+                            removedRefs.add(ref);
+                    }
+                    catch {
+                        // An unreadable artifact can still have its file removed safely.
+                    }
+                }
+            }
+        }
+    }
+    // Conflict copies are kept out of the workspace listing. A dead session's
+    // copies also carry image references that must be considered before the
+    // copies are cleared, or an attachment referenced only there would leak.
+    for (const key of await deps.fs.listDirs(CONFLICTS_DIR)) {
+        for (const filename of await deps.fs.listFiles(`${CONFLICTS_DIR}/${key}`)) {
+            if (!conflictCopyBelongsToDead(filename, dead))
+                continue;
+            const text = await deps.fs.readRepoFile(`${CONFLICTS_DIR}/${key}/${filename}`);
+            if (text === undefined)
+                continue;
+            try {
+                for (const ref of attachmentKeysOf(parsePortableSession(text, key).events))
+                    removedRefs.add(ref);
+            }
+            catch {
+                // An unreadable dead conflict copy can still be removed; its
+                // unreferenced attachments are handled by the normal cleanup.
+            }
+        }
+    }
+    // Collect kept references from every artifact and non-dead conflict copy.
+    const keptRefs = new Set();
+    let refsComplete = true;
+    for (const key of await deps.fs.listDirs(WORKSPACES_DIR)) {
+        for (const filename of await deps.fs.listFiles(workspaceRepoDir(key))) {
+            const id = sessionIdFromFilename(filename);
+            if (id === undefined || filename === MANIFEST_NAME || dead.has(String(id)))
+                continue;
+            if (!filename.endsWith('.jsonl'))
+                continue;
+            const text = await deps.fs.readRepoFile(sessionRepoPath(key, id));
+            if (text === undefined)
+                continue;
+            try {
+                for (const ref of attachmentKeysOf(parsePortableSession(text, key).events))
+                    keptRefs.add(ref);
+            }
+            catch {
+                // An unreadable remaining session could reference any attachment.
+                refsComplete = false;
+            }
+        }
+        for (const filename of await deps.fs.listFiles(`${CONFLICTS_DIR}/${key}`)) {
+            if (!filename.endsWith('.jsonl') || conflictCopyBelongsToDead(filename, dead))
+                continue;
+            const text = await deps.fs.readRepoFile(`${CONFLICTS_DIR}/${key}/${filename}`);
+            if (text === undefined)
+                continue;
+            try {
+                for (const ref of attachmentKeysOf(parsePortableSession(text, key).events))
+                    keptRefs.add(ref);
+            }
+            catch {
+                // A kept conflict copy that cannot be read may reference any attachment.
+                refsComplete = false;
+            }
+        }
+    }
+    for (const id of dead) {
+        await clearAllConflictCopies(deps, SessionId(id));
+    }
+    for (const key of await deps.fs.listDirs(WORKSPACES_DIR)) {
+        const files = await deps.fs.listFiles(workspaceRepoDir(key));
+        const ids = new Set();
+        for (const filename of files) {
+            const id = sessionIdFromFilename(filename);
+            if (id !== undefined && dead.has(String(id)))
+                ids.add(String(id));
+        }
+        for (const id of ids) {
+            await removeArtifact(deps, key, SessionId(id), result, tombstones.has(id) ? 'deleted' : 'deletedUnselected');
+        }
+        const remaining = await deps.fs.listFiles(workspaceRepoDir(key));
+        if (!remaining.every(name => name === MANIFEST_NAME))
+            continue;
+        try {
+            await deps.fs.deleteRepoFile(manifestRepoPath(key));
+            await deps.fs.deleteRepoDir(workspaceRepoDir(key));
+        }
+        catch (error) {
+            result.errors.push(`${workspaceRepoDir(key)}: ${messageOf(error)}`);
+        }
+    }
+    if (!refsComplete)
+        return;
+    let decisionsChanged = false;
+    for (const id of removedRefs) {
+        if (keptRefs.has(id) || id === PLACEHOLDER_ID)
+            continue;
+        try {
+            await deps.fs.deleteRepoFile(attachmentRepoPath(id));
+            await deps.fs.deleteRepoFile(repairAttachmentRepoPath(id));
+            if (decisions.images[id] !== undefined) {
+                delete decisions.images[id];
+                decisionsChanged = true;
+            }
+        }
+        catch (error) {
+            result.errors.push(`delete repo attachment ${id} failed: ${messageOf(error)}`);
+        }
+    }
+    if (decisionsChanged) {
+        await deps.fs.writeRepoFile(DECISIONS_PATH, serializeAttachmentDecisions(decisions));
+    }
+}
 /**
  * Export one local session into the repo under its workspace key. Only called
  * for sessions the selection covers and this machine holds: an unselected
@@ -616,16 +799,28 @@ async function removeArtifact(deps, key, id, result, counter) {
  * @param recordConflict - conflict-path collector.
  * @returns whether the repo artifact was written this cycle.
  */
-async function exportSession(deps, key, header, local, result, recordConflict) {
+async function exportSession(deps, key, header, local, result, recordConflict, decisions) {
     const localEvents = local.events;
     const repoPath = sessionRepoPath(key, header.id);
     const remoteText = await deps.fs.readRepoFile(repoPath);
-    const localText = serializePortableSession(local, key);
-    if (remoteText === undefined) {
-        await deps.fs.writeRepoFile(repoPath, localText);
+    const writeLocal = async () => {
+        let syncLocal;
+        try {
+            syncLocal = await prepareExportSession(deps, local, decisions, result.errors);
+        }
+        catch (error) {
+            if (error instanceof AttachmentConfirmationRequiredError) {
+                result.sessionOutcomes[String(header.id)] = 'awaiting-images';
+                return false;
+            }
+            throw error;
+        }
+        await deps.fs.writeRepoFile(repoPath, serializePortableSession(syncLocal, key));
         result.pushed += 1;
         return true;
-    }
+    };
+    if (remoteText === undefined)
+        return writeLocal();
     let remoteEvents;
     try {
         remoteEvents = parsePortableSession(remoteText, key).events;
@@ -634,21 +829,18 @@ async function exportSession(deps, key, header, local, result, recordConflict) {
         result.errors.push(`${key}/${String(header.id)}: repo artifact unparsable, overwriting (${messageOf(error)})`);
         remoteEvents = undefined;
     }
-    if (remoteEvents === undefined) {
-        await deps.fs.writeRepoFile(repoPath, localText);
-        result.pushed += 1;
-        return true;
-    }
+    if (remoteEvents === undefined)
+        return writeLocal();
     const relation = compareLogs(localEvents, remoteEvents);
     switch (relation) {
         case 'equal':
         case 'local-prefix':
             // The repo already equals or extends local state; nothing to write.
+            await clearConflictCopies(deps, key, header.id);
             return false;
         case 'remote-prefix':
-            await deps.fs.writeRepoFile(repoPath, localText);
-            result.pushed += 1;
-            return true;
+            await clearConflictCopies(deps, key, header.id);
+            return writeLocal();
         case 'divergent': {
             // Never overwrite the repo artifact on divergence: alternating
             // overwrites would destroy the repo's one stable log every cycle, and
@@ -659,6 +851,7 @@ async function exportSession(deps, key, header, local, result, recordConflict) {
             const conflictPath = conflictRepoPath(key, header.id, deps.fs.hostname);
             await deps.fs.writeRepoFile(conflictPath, remoteText);
             recordConflict(conflictPath);
+            result.sessionOutcomes[String(header.id)] = 'conflict';
             return false;
         }
     }
@@ -717,68 +910,148 @@ async function publishSelection(deps, decision, repoEntries, described, result, 
         entries,
     }));
 }
-/**
- * Retire the artifacts the selection dropped: for every workspace directory,
- * delete the artifact of each session this machine stopped selecting, and
- * delete the now-empty workspace directory. The local sessions are untouched.
- * This runs after the export pass so a session that is still selected has
- * already been (re)written; a failed delete is contained.
- * @param deps - services, settings, filesystem, and git surfaces.
- * @param decision - this cycle's selection decision.
- * @param archived - every archived id (local and repo-marked).
- * @param result - the cycle outcome.
- */
-async function sweepRetiredArtifacts(deps, decision, archived, result) {
-    const retired = new Set(decision.retiredIds);
-    if (retired.size === 0)
+async function writeDecisions(deps, decisions, repoDecisions) {
+    if (serializeAttachmentDecisions(decisions) === serializeAttachmentDecisions(repoDecisions))
         return;
-    for (const key of await deps.fs.listDirs(WORKSPACES_DIR)) {
-        for (const filename of await deps.fs.listFiles(workspaceRepoDir(key))) {
-            const id = sessionIdFromFilename(filename);
-            if (id === undefined)
-                continue;
-            const raw = String(id);
-            if (!retired.has(raw) || archived.has(raw)) {
-                // Archived ids are deleted by their own sweep, which owns that count.
-                continue;
-            }
-            await removeArtifact(deps, key, id, result, 'deletedUnselected');
-        }
-        // Decide emptiness from a fresh listing, not from the loop's snapshot: the
-        // deletes above removed files that the snapshot still lists.
-        const files = await deps.fs.listFiles(workspaceRepoDir(key));
-        // A workspace that still carries archive marks keeps its directory: those
-        // marks are grow-only shared state and must keep travelling even after the
-        // last session left the selection.
-        if (files.includes(ARCHIVE_NAME))
-            continue;
-        // Nothing but the manifest is left, and the manifest describes a workspace
-        // with no artifacts; remove it so the directory can actually go. `rmdir`
-        // refuses a non-empty directory, so leaving the manifest behind would make
-        // the sweep a silent no-op.
-        if (!files.every(name => name === MANIFEST_NAME))
-            continue;
-        try {
-            await deps.fs.deleteRepoFile(manifestRepoPath(key));
-            // The directory, not a file: `unlink` cannot remove one.
-            await deps.fs.deleteRepoDir(workspaceRepoDir(key));
-        }
-        catch (error) {
-            result.errors.push(`${workspaceRepoDir(key)}: ${messageOf(error)}`);
-            deps.logger.warn(`session sync: remove empty workspace ${key} failed: ${messageOf(error)}`);
-        }
+    await deps.fs.writeRepoFile(DECISIONS_PATH, serializeAttachmentDecisions(decisions));
+}
+/** Raised when an export needs the user to choose how images are transferred. */
+export class AttachmentConfirmationRequiredError extends Error {
+    /** The image references that still need an explicit choice. */
+    refs;
+    /** @param refs - image refs that have neither a recorded choice nor a repo copy. */
+    constructor(refs) {
+        super('image transfer confirmation is required');
+        this.name = 'AttachmentConfirmationRequiredError';
+        this.refs = refs;
     }
 }
+function sameBytes(left, right) {
+    if (left.byteLength !== right.byteLength)
+        return false;
+    for (let index = 0; index < left.byteLength; index += 1) {
+        if (left[index] !== right[index])
+            return false;
+    }
+    return true;
+}
+/** Whether an image object already exists in the cloud repo as an original upload. */
+async function repoHasOriginal(deps, ref) {
+    if (deps.fs.readRepoBytes === undefined)
+        return false;
+    const bytes = await deps.fs.readRepoBytes(attachmentRepoPath(ref.attachmentId));
+    if (bytes === undefined)
+        return false;
+    // A placeholder mistakenly stored under the original id is not an original upload.
+    return !sameBytes(bytes, PLACEHOLDER_PNG);
+}
+/** Whether either this machine or the cloud repo holds the original bytes. */
+export async function attachmentOriginalAvailable(deps, ref) {
+    if (deps.fs.readLocalAttachment !== undefined) {
+        try {
+            if (await deps.fs.readLocalAttachment(ref.attachmentId) !== undefined)
+                return true;
+        }
+        catch { /* fall through to the repo copy */ }
+    }
+    return repoHasOriginal(deps, ref);
+}
 /**
- * Run one complete sync cycle and report what it changed. Git failures
- * reject the cycle (the caller records them on the status view); per-session
- * failures land in {@link SyncRunResult.errors} and never stop the rest.
- * @param deps - services, settings, filesystem, and git surfaces.
- * @returns the cycle's outcome counters.
+ * Image references that must be explicitly confirmed before a session can be
+ * exported. A recorded placeholder choice, a recorded original choice whose
+ * bytes are available, and an original already present in the repo all count
+ * as confirmed. Everything else (including a missing local original, which
+ * must still be explicitly turned into a placeholder) needs a user choice.
+ * @param deps - sync engine surfaces.
+ * @param events - the local session's events.
+ * @param decisions - decisions already recorded in the repo.
  */
-export async function runSyncCycle(deps) {
+export async function pendingAttachmentConfirmation(deps, events, decisions) {
+    if (deps.fs.writeRepoBytes === undefined)
+        return [];
+    const pending = [];
+    for (const ref of collectImageRefs(events)) {
+        if (isPlaceholderRef(ref))
+            continue;
+        const decided = decisions.images[ref.attachmentId]?.mode;
+        if (decided === 'placeholder')
+            continue;
+        if (await repoHasOriginal(deps, ref))
+            continue;
+        if (decided === 'original') {
+            if (deps.fs.readLocalAttachment !== undefined
+                && await deps.fs.readLocalAttachment(ref.attachmentId) !== undefined)
+                continue;
+        }
+        pending.push(ref);
+    }
+    return pending;
+}
+export async function prepareExportSession(deps, local, decisions, errors) {
+    const refs = collectImageRefs(local.events);
+    if (refs.length === 0)
+        return local;
+    if (deps.fs.writeRepoBytes === undefined)
+        return local;
+    const pending = await pendingAttachmentConfirmation(deps, local.events, decisions);
+    if (pending.length > 0)
+        throw new AttachmentConfirmationRequiredError(pending);
+    const replacements = new Map();
+    for (const ref of refs) {
+        if (isPlaceholderRef(ref)) {
+            await deps.fs.writeRepoBytes(attachmentRepoPath(PLACEHOLDER_ID), PLACEHOLDER_PNG);
+            continue;
+        }
+        const decided = decisions.images[ref.attachmentId]?.mode;
+        if (decided === 'placeholder') {
+            await deps.fs.writeRepoBytes(attachmentRepoPath(PLACEHOLDER_ID), PLACEHOLDER_PNG);
+            replacements.set(ref.attachmentId, placeholderRef(ref));
+            continue;
+        }
+        // Everything else was either explicitly kept as original or already has
+        // an original in the repo (checked by pendingAttachmentConfirmation).
+        const keepOriginal = true;
+        if (keepOriginal) {
+            if (deps.fs.readLocalAttachment === undefined) {
+                errors.push(`attachment ${ref.attachmentId}: local image reader is unavailable; keeping the existing reference`);
+                continue;
+            }
+            const bytes = await deps.fs.readLocalAttachment(ref.attachmentId);
+            if (bytes !== undefined) {
+                await deps.fs.writeRepoBytes(attachmentRepoPath(ref.attachmentId), bytes);
+                continue;
+            }
+            if (await repoHasOriginal(deps, ref))
+                continue;
+            // pendingAttachmentConfirmation guarantees this is unreachable; keep the
+            // guard so a changing filesystem can never silently produce a placeholder.
+            throw new AttachmentConfirmationRequiredError([ref]);
+        }
+    }
+    if (replacements.size === 0)
+        return local;
+    return { ...local, events: rewriteImageRefs(local.events, replacements) };
+}
+export async function ensureLocalAttachments(deps, events) {
+    for (const ref of collectImageRefs(events)) {
+        if (deps.fs.writeLocalAttachment === undefined)
+            return;
+        if (isPlaceholderRef(ref)) {
+            await deps.fs.writeLocalAttachment(ref.attachmentId, PLACEHOLDER_PNG);
+            continue;
+        }
+        const bytes = await deps.fs.readRepoBytes?.(attachmentRepoPath(ref.attachmentId))
+            ?? await deps.fs.readRepoBytes?.(repairAttachmentRepoPath(ref.attachmentId));
+        if (bytes !== undefined)
+            await deps.fs.writeLocalAttachment(ref.attachmentId, bytes);
+        else
+            deps.logger.warn(`session sync: attachment ${ref.attachmentId} is missing from the repo; the image will be unavailable locally`);
+    }
+}
+export async function runSyncCycle(deps, input) {
     const result = {
-        imported: 0, importedIds: [], pushed: 0, archived: 0, deleted: 0, deletedUnselected: 0,
+        imported: 0, importedIds: [], pushed: 0, tombstones: 0, localDeleted: 0, localDeletePending: 0,
+        deleted: 0, deletedUnselected: 0,
         pending: [], adopted: [], dropped: [], conflicts: [], errors: [], sessionOutcomes: {},
     };
     const conflictPaths = new Set();
@@ -788,6 +1061,40 @@ export async function runSyncCycle(deps) {
     await deps.git.ensure();
     await deps.git.fetch();
     await deps.git.resetHard();
+    const repoDecisions = parseAttachmentDecisions(await deps.fs.readRepoFile(DECISIONS_PATH));
+    const decisions = { version: 1, images: { ...repoDecisions.images, ...input?.attachmentDecisions?.images } };
+    await writeDecisions(deps, decisions, repoDecisions);
+    // Permanent deletion tombstones are merged before the selection is read:
+    // a tombstone outranks every selection, import, or export decision.
+    const deletionsText = await deps.fs.readRepoFile(deletionsRepoPath());
+    let repoDeletions = [];
+    let deletionsReadable = deletionsText === undefined;
+    if (deletionsText !== undefined) {
+        try {
+            repoDeletions = parseDeletions(deletionsText);
+            deletionsReadable = true;
+        }
+        catch (error) {
+            result.errors.push(`${DELETIONS_NAME}: ${messageOf(error)}`);
+            deps.logger.warn(`session sync: unparsable deletion tombstones: ${messageOf(error)}`);
+        }
+    }
+    let localPendingDeletions = [];
+    try {
+        localPendingDeletions = await deps.fs.readPendingDeletions?.() ?? [];
+    }
+    catch (error) {
+        result.errors.push(`pending deletions: ${messageOf(error)}`);
+    }
+    const deletions = mergeDeletions(repoDeletions, localPendingDeletions);
+    const deletedIds = new Set(deletions.map(entry => String(entry.id)));
+    result.tombstones = deletions.length;
+    if (deletionsReadable && deletions.length > 0) {
+        const serialized = serializeDeletions(deletions);
+        if (deletionsText === undefined || serialized !== deletionsText) {
+            await deps.fs.writeRepoFile(deletionsRepoPath(), serialized);
+        }
+    }
     // The repo selection is read before anything else, so this cycle's imports
     // and exports both gate on the same set. An unparsable snapshot is treated
     // as absent for gating but kept out of the publish decision — a machine that
@@ -851,20 +1158,6 @@ export async function runSyncCycle(deps) {
         else
             bucket.push(workspace);
     }
-    const repoArchivedIds = [];
-    for (const { key } of repoWorkspaces) {
-        const text = await deps.fs.readRepoFile(archiveRepoPath(key));
-        if (text === undefined)
-            continue;
-        try {
-            for (const id of parseArchiveList(text))
-                repoArchivedIds.push(String(id));
-        }
-        catch (error) {
-            result.errors.push(`${key}/${ARCHIVE_NAME}: ${messageOf(error)}`);
-            deps.logger.warn(`session sync: skipping unparsable archive list ${key}: ${messageOf(error)}`);
-        }
-    }
     const state = await deps.fs.readState();
     const localSelection = await deps.fs.readLocalSelection();
     const localIds = (localSelection?.sessionIds ?? []).map(String);
@@ -872,15 +1165,12 @@ export async function runSyncCycle(deps) {
         localIds,
         repoIds,
         anchor: state,
-        archivedIds: deps.workspaces === undefined ? [] : deps.workspaces.archivedSessionIds().map(String),
-        repoArchivedIds,
+        deletedIds: [...deletedIds],
     });
-    const selected = new Set(repoIds ?? []);
-    const repoArchived = new Set(repoArchivedIds);
+    await deleteTombstonedLocalSessions(deps, deletions, result);
+    const selected = new Set((repoIds ?? []).filter(id => !deletedIds.has(String(id))));
     /** Sessions this cycle actually imported; they are never re-exported. */
     const importedIds = new Set();
-    /** Repo workspaces that matched a local workspace, with the held ids under it. */
-    const matched = new Map();
     // Import: a selected artifact is admitted only through a workspace this
     // machine can place by name. A workspace with no match (or an ambiguous one)
     // contributes its waiting ids to the pending list instead — nothing is
@@ -896,7 +1186,7 @@ export async function runSyncCycle(deps) {
                 if (id === undefined)
                     continue;
                 const raw = String(id);
-                if (!selected.has(raw) || repoArchived.has(raw))
+                if (!selected.has(raw))
                     continue;
                 waiting.push(raw);
             }
@@ -905,17 +1195,8 @@ export async function runSyncCycle(deps) {
             }
             continue;
         }
-        const held = await heldIdsAtPath(deps, workspace.path);
-        matched.set(key, { workspace, held });
-        try {
-            await applyArchivedSessions(deps, key, workspace, result);
-        }
-        catch (error) {
-            result.errors.push(`${key}/${ARCHIVE_NAME}: ${messageOf(error)}`);
-            deps.logger.warn(`session sync: archive apply for ${key} failed: ${messageOf(error)}`);
-        }
         for (const filename of await deps.fs.listFiles(workspaceRepoDir(key))) {
-            if (filename === ARCHIVE_NAME || filename === MANIFEST_NAME)
+            if (filename === MANIFEST_NAME)
                 continue;
             const id = sessionIdFromFilename(filename);
             if (id === undefined)
@@ -923,8 +1204,6 @@ export async function runSyncCycle(deps) {
             const raw = String(id);
             if (!selected.has(raw))
                 continue; // not selected anywhere: stays out of this machine
-            if (repoArchived.has(raw))
-                continue; // archived: selection and archival are exclusive
             try {
                 if (await importSession(deps, key, workspace, id, result, recordConflict))
                     importedIds.add(raw);
@@ -942,7 +1221,10 @@ export async function runSyncCycle(deps) {
     // a cycle runs, and a whole-set write would silently discard that click.
     const current = (await deps.fs.readLocalSelection())?.sessionIds.map(String) ?? localIds;
     const dropped = new Set(decision.droppedIds);
-    const appliedIds = [...new Set([...current.filter(id => !dropped.has(id)), ...decision.adoptedIds])];
+    const appliedIds = [...new Set([
+            ...current.filter(id => !dropped.has(id) && !deletedIds.has(String(id))),
+            ...decision.adoptedIds.filter(id => !deletedIds.has(String(id))),
+        ])];
     result.adopted = [...decision.adoptedIds];
     result.dropped = [...decision.droppedIds];
     if (!sameIds(appliedIds, current)) {
@@ -952,13 +1234,9 @@ export async function runSyncCycle(deps) {
     // A session whose content this cycle just imported is skipped — its artifact
     // is already the source it came from, so re-writing it would only risk a
     // divergence.
-    const exportIds = new Set([...appliedIds, ...selected]);
+    const exportIds = new Set([...appliedIds, ...selected].filter(id => !deletedIds.has(String(id))));
     const headers = await deps.persistence.list();
     const headerById = new Map(headers.map(header => [String(header.id), header]));
-    const archivedAll = new Set([
-        ...(deps.workspaces === undefined ? [] : deps.workspaces.archivedSessionIds().map(String)),
-        ...repoArchivedIds,
-    ]);
     const described = new Map();
     const remembered = new Map((state?.workspaceKeys ?? []).map(entry => [entry.workspaceId, entry.key]));
     const assignments = new Map(remembered);
@@ -966,8 +1244,6 @@ export async function runSyncCycle(deps) {
     const claimedKeys = new Set();
     const manifestNames = new Map(repoWorkspaces.map(entry => [entry.key, entry.name]));
     for (const raw of exportIds) {
-        if (archivedAll.has(raw))
-            continue; // an archived session leaves the repo
         if (importedIds.has(raw))
             continue; // just imported: the artifact is the source
         const header = headerById.get(raw);
@@ -1024,40 +1300,13 @@ export async function runSyncCycle(deps) {
             await deps.fs.writeRepoFile(manifestRepoPath(key), manifest);
             manifestNames.set(key, workspace.title);
         }
-        const pushed = await exportSession(deps, key, header, local, result, recordConflict);
-        result.sessionOutcomes[raw] = 'synced';
+        const pushed = await exportSession(deps, key, header, local, result, recordConflict, decisions);
+        if (result.sessionOutcomes[raw] === undefined)
+            result.sessionOutcomes[raw] = 'synced';
         if (pushed) {
             await recordTransfer(deps, key, header.id, {
                 host, at: nowIso, direction: 'push', events: local.events.length, result: 'ok',
             }, result);
-        }
-    }
-    // Archive exchange runs for every workspace this machine participates in: a
-    // matched repo workspace (so marks it never selected still travel) and every
-    // workspace it exported into (so a mark whose artifacts are gone still
-    // reaches the repo).
-    const participating = new Map();
-    for (const [key, entry] of matched)
-        participating.set(key, entry.workspace);
-    for (const placement of described.values()) {
-        if (!participating.has(placement.key))
-            participating.set(placement.key, placement.workspace);
-    }
-    for (const [key, workspace] of participating) {
-        const held = matched.get(key)?.held ?? await heldIdsAtPath(deps, workspace.path);
-        try {
-            await exportArchivedSessions(deps, key, held, result);
-        }
-        catch (error) {
-            result.errors.push(`${key}/${ARCHIVE_NAME}: ${messageOf(error)}`);
-            deps.logger.warn(`session sync: archive export for ${key} failed: ${messageOf(error)}`);
-        }
-        try {
-            await deleteArchivedRepoFiles(deps, key, result);
-        }
-        catch (error) {
-            result.errors.push(`${key}/${ARCHIVE_NAME}: ${messageOf(error)}`);
-            deps.logger.warn(`session sync: archive deletion for ${key} failed: ${messageOf(error)}`);
         }
     }
     // Publish this machine's selection edits, then retire what it dropped. An
@@ -1065,18 +1314,36 @@ export async function runSyncCycle(deps) {
     // sweep only acts on ids this machine itself dropped, but writing a whole
     // snapshot would destroy a selection this machine failed to understand.
     if (selectionReadable) {
-        await publishSelection(deps, decision, repoEntries, described, result, nowIso);
+        const repoSelectionHasTombstone = repoEntries !== undefined
+            && repoEntries.some(entry => deletedIds.has(String(entry.id)));
+        const publishDecision = repoSelectionHasTombstone ? { ...decision, publish: true } : decision;
+        await publishSelection(deps, publishDecision, repoEntries, described, result, nowIso);
     }
     else if (decision.publish) {
         result.errors.push(`${selectionRepoPath()}: refusing to publish over an unreadable selection`);
         deps.logger.warn('session sync: refusing to publish over an unreadable selection');
     }
-    if (decision.canSweep) {
-        await sweepRetiredArtifacts(deps, decision, archivedAll, result);
-    }
+    await sweepRemovedResources(deps, decision, deletedIds, result, decisions);
     await deps.git.addAll();
     await deps.git.commit('dsh session sync');
     await deps.git.push();
+    // The tombstones this cycle merged are now durable in the repo. Drop only
+    // the local pending entries that were part of that merge; a deletion the
+    // user queued while this cycle ran must survive for the next one.
+    if (deletionsReadable) {
+        try {
+            const currentPending = await deps.fs.readPendingDeletions?.() ?? [];
+            const mergedIds = new Set(deletions.map(entry => String(entry.id)));
+            const remainingPending = currentPending.filter(entry => !mergedIds.has(String(entry.id)));
+            if (remainingPending.length !== currentPending.length) {
+                await deps.fs.writePendingDeletions?.(remainingPending);
+            }
+        }
+        catch (error) {
+            result.errors.push(`pending deletions: ${messageOf(error)}`);
+            deps.logger.warn(`session sync: clearing pending deletions failed: ${messageOf(error)}`);
+        }
+    }
     // The anchor for the next cycle: the selection this machine actually holds
     // after mirroring the repo's, plus the ids it now owns (so a later close
     // reads as a local removal). Writing only after the push keeps a selection

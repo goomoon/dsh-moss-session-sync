@@ -7,9 +7,9 @@ import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
  * the expand arrow, and the same 0.5px-free hover-fill language).
  *
  * The tree is deliberately read-only: a session joins the selection from the
- * sidebar row's "…" menu, and a row's only verbs are viewing its sync records
- * and leaving the selection. Workspaces the repo records but this machine
- * cannot resolve appear in place as unmatched groups — the remedy is creating a
+ * sidebar row's "…" menu, and a row's verbs are viewing its sync records,
+ * removing it from the sync set, and deleting it. Workspaces the repo records
+ * but this machine cannot resolve appear in place as unmatched groups — the remedy is creating a
  * same-named workspace, so the group names the situation and states the remedy
  * instead of offering a binding action.
  *
@@ -109,7 +109,7 @@ function displayTime(iso) {
  */
 function sessionStatus(session, t) {
     if (session.conflicts > 0)
-        return { state: 'error', label: t('sessionConflict', { count: session.conflicts }) };
+        return { state: 'conflict', label: t('sessionConflict', { count: session.conflicts }) };
     if (!session.present)
         return { state: 'idle', label: t('sessionNotPresent') };
     return undefined;
@@ -122,7 +122,7 @@ function matchWarning(matches, t) {
  * One session row: status dot, title, trailing relative time that the row menu
  * replaces on hover, and the menu itself.
  */
-function SessionRow({ session, now, closing, onCloseSync, onOpenRecords, t, }) {
+function SessionRow({ session, now, closing, onRemoveSync, onDeleteSession, onOpenRecords, t, }) {
     const [menuOpen, setMenuOpen] = useState(false);
     // A session the repo knows but this machine never titled falls back to its
     // id: an unnamed row would look like a rendering bug.
@@ -132,15 +132,20 @@ function SessionRow({ session, now, closing, onCloseSync, onOpenRecords, t, }) {
     // the moment the session joined the selection; a session with neither keeps
     // the cell empty rather than inventing a time.
     const time = relativeLabel(session.lastSyncAt ?? session.addedAt, now, t);
-    return (_jsxs("li", { className: css.sessionRow, "data-present": session.present, "data-menu-open": menuOpen ? 'true' : undefined, title: sessionTooltip(session, t), children: [_jsx("span", { className: css.slot, children: status !== undefined && (_jsx("span", { className: css.dot, role: "img", "aria-label": status.label, children: _jsx(StateDot, { state: status.state }) })) }), _jsx("span", { className: css.sessionTitle, children: title }), time !== undefined && _jsx("span", { className: css.sessionTime, children: time }), _jsx("span", { className: css.sessionActions, children: _jsx(Menu, { open: menuOpen, onClose: () => { setMenuOpen(false); }, align: "end", portal: true, closeOnPointerLeave: true, items: [
+    return (_jsxs("li", { className: css.sessionRow, "data-present": session.present, "data-menu-open": menuOpen ? 'true' : undefined, title: sessionTooltip(session, t), children: [_jsx("span", { className: css.slot, children: status !== undefined && (_jsx("span", { className: css.dot, role: "img", "aria-label": status.label, children: status.state === 'conflict'
+                        ? _jsx("span", { className: css.conflictDot, "aria-hidden": "true" })
+                        : _jsx(StateDot, { state: status.state }) })) }), _jsx("span", { className: css.sessionTitle, children: title }), time !== undefined && _jsx("span", { className: css.sessionTime, children: time }), _jsx("span", { className: css.sessionActions, children: _jsx(Menu, { open: menuOpen, onClose: () => { setMenuOpen(false); }, align: "end", portal: true, closeOnPointerLeave: true, items: [
                         { id: 'records', label: t('viewRecords') },
-                        { id: 'close', label: t('closeSync'), danger: true, disabled: closing },
+                        { id: 'remove', label: t('removeSync'), danger: true, disabled: closing },
+                        { id: 'delete', label: t('deleteSession'), danger: true, disabled: closing },
                     ], onSelect: (id) => {
                         setMenuOpen(false);
                         if (id === 'records')
                             onOpenRecords(session.id, title);
-                        else if (id === 'close')
-                            onCloseSync(session.id);
+                        else if (id === 'remove')
+                            onRemoveSync(session.id, title);
+                        else if (id === 'delete')
+                            onDeleteSession(session.id, title);
                     }, anchor: (_jsx("button", { type: "button", className: css.iconButton, "aria-label": t('sessionMenuAria', { name: title }), "aria-haspopup": "menu", "aria-expanded": menuOpen, onClick: () => { setMenuOpen(open => !open); }, children: _jsx(IconEllipsisOutlineRegular, {}) })) }) })] }));
 }
 /**
@@ -148,7 +153,7 @@ function SessionRow({ session, now, closing, onCloseSync, onOpenRecords, t, }) {
  * @param props - the loaded selection, the in-flight session, its row actions, and copy.
  * @returns the empty state, or the workspace groups with their session rows.
  */
-export function SyncSelectionTree({ selection, closing, onCloseSync, onOpenRecords, t, }) {
+export function SyncSelectionTree({ selection, closing, onRemoveSync, onDeleteSession, onOpenRecords, t, }) {
     const now = useNow();
     // Groups start expanded: the card's whole purpose is showing the selection,
     // and a collapsed default would hide exactly what the page promises to list.
@@ -170,7 +175,7 @@ export function SyncSelectionTree({ selection, closing, onCloseSync, onOpenRecor
     return (_jsx("div", { className: css.tree, children: selection.workspaces.map((group, index) => {
             const key = groupKey(group, index);
             const expanded = !collapsed.has(key);
-            return (_jsxs("div", { className: css.group, children: [_jsxs("button", { type: "button", className: css.groupRow, "aria-expanded": expanded, "data-unmatched": !group.matched || undefined, onClick: () => { toggle(key); }, children: [_jsx("span", { className: clsx(css.slot, css.folder), children: expanded ? _jsx(IconFolderOpenRegular, {}) : _jsx(IconFolderCloseRegular, {}) }), _jsx("span", { className: clsx(css.slot, css.chevron), children: _jsx(IconTriangleRightFillRegular, { className: clsx(css.arrow, expanded && css.arrowOpen) }) }), _jsx("span", { className: css.groupTitle, children: group.name }), _jsxs("span", { className: css.groupTail, children: [!group.matched && _jsx(Tag, { tone: "warning", children: matchWarning(group.matches, t) }), group.sessions.length] })] }), !group.matched && _jsx("p", { className: css.groupNote, children: t('pendingHint') }), expanded && (_jsx("ul", { className: css.sessionList, children: group.sessions.map(session => (_jsx(SessionRow, { session: session, now: now, closing: closing === session.id, onCloseSync: onCloseSync, onOpenRecords: onOpenRecords, t: t }, session.id))) }))] }, key));
+            return (_jsxs("div", { className: css.group, children: [_jsxs("button", { type: "button", className: css.groupRow, "aria-expanded": expanded, "data-unmatched": !group.matched || undefined, onClick: () => { toggle(key); }, children: [_jsx("span", { className: clsx(css.slot, css.folder), children: expanded ? _jsx(IconFolderOpenRegular, {}) : _jsx(IconFolderCloseRegular, {}) }), _jsx("span", { className: clsx(css.slot, css.chevron), children: _jsx(IconTriangleRightFillRegular, { className: clsx(css.arrow, expanded && css.arrowOpen) }) }), _jsx("span", { className: css.groupTitle, children: group.name }), _jsxs("span", { className: css.groupTail, children: [!group.matched && _jsx(Tag, { tone: "warning", children: matchWarning(group.matches, t) }), group.sessions.length] })] }), !group.matched && _jsx("p", { className: css.groupNote, children: t('pendingHint') }), expanded && (_jsx("ul", { className: css.sessionList, children: group.sessions.map(session => (_jsx(SessionRow, { session: session, now: now, closing: closing === session.id, onRemoveSync: onRemoveSync, onDeleteSession: onDeleteSession, onOpenRecords: onOpenRecords, t: t }, session.id))) }))] }, key));
         }) }));
 }
 //# sourceMappingURL=SyncSelectionTree.js.map

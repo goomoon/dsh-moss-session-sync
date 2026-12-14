@@ -14,7 +14,8 @@ import type { ConfigForm, ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-
 import type { SettingsPathOpView } from '@deepseek-ai/dsh-api-remotes/client'
 import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
-  SessionSyncRecord, SessionSyncSelectionView, SessionSyncStatusView,
+  SessionSyncAttachmentsView, SessionSyncConflictView, SessionSyncRecord, SessionSyncSelectionView,
+  SessionSyncSessionActionView, SessionSyncStatusView,
 } from 'dsh-moss-session-sync'
 
 /**
@@ -304,8 +305,8 @@ export function statusView(overrides: Partial<SessionSyncStatusView> = {}): Sess
     syncedCount: 0,
     pending: [],
     lastRun: {
-      imported: 0, pushed: 0, archived: 0, deleted: 0, deletedUnselected: 0,
-      adopted: 0, dropped: 0, conflicts: [],
+      imported: 0, pushed: 0, tombstones: 0, localDeleted: 0, localDeletePending: 0,
+      deleted: 0, deletedUnselected: 0, adopted: 0, dropped: 0, conflicts: [],
     },
     ...overrides,
   }
@@ -329,8 +330,13 @@ export interface FakeSyncApi {
   getSelection: Mock
   selectSession: Mock
   closeSession: Mock
+  removeFromSync: Mock
+  deleteSession: Mock
   getRecords: Mock
   syncNow: Mock
+  conflict: Mock
+  resolveConflict: Mock
+  pendingImages: Mock
   cleanupNow: Mock
   logs: Mock
   getSettings: Mock
@@ -355,8 +361,20 @@ export interface FakeSyncApiOptions {
   selectionError?: string
   /** Make `syncNow` reject with this message. */
   syncNowError?: string
+  /** Pending image choices the API reports before a manual sync. */
+  pendingImages?: SessionSyncAttachmentsView['sessions']
+  /** The conflict preview the API reports. */
+  conflict?: SessionSyncConflictView
+  /** Whether the fallback conflict preview reports a running session. */
+  running?: boolean
+  /** Make conflict endpoints reject with this message. */
+  conflictError?: string
   /** Make the session mutations reject with this message. */
   sessionError?: string
+  /** The action result answered by removeFromSync/deleteSession. */
+  sessionAction?: SessionSyncSessionActionView
+  /** Make removeFromSync/deleteSession reject with this message. */
+  actionError?: string
   /** Make `getRecords` reject with this message. */
   recordsError?: string
 }
@@ -381,12 +399,37 @@ export function fakeSyncApi(options: FakeSyncApiOptions = {}): FakeSyncApi {
     closeSession: vi.fn((id: string) => options.sessionError === undefined
       ? Promise.resolve(base)
       : Promise.reject(new Error(options.sessionError))),
+    removeFromSync: vi.fn((id: string) => options.actionError === undefined
+      ? Promise.resolve(options.sessionAction ?? {
+        id, action: 'remove-sync', removed: true, deleted: false, localDeleted: false,
+        localDeletePending: false, pendingRemote: false, tombstoneWritten: false,
+      })
+      : Promise.reject(new Error(options.actionError))),
+    deleteSession: vi.fn((id: string) => options.actionError === undefined
+      ? Promise.resolve(options.sessionAction ?? {
+        id, action: 'delete-session', removed: true, deleted: true, localDeleted: true,
+        localDeletePending: false, pendingRemote: false, tombstoneWritten: true,
+      })
+      : Promise.reject(new Error(options.actionError))),
     getRecords: vi.fn(() => options.recordsError === undefined
       ? Promise.resolve(options.records ?? [])
       : Promise.reject(new Error(options.recordsError))),
     syncNow: vi.fn(() => options.syncNowError === undefined
       ? Promise.resolve(options.status ?? statusView())
       : Promise.reject(new Error(options.syncNowError))),
+    conflict: vi.fn(() => options.conflictError === undefined
+      ? Promise.resolve(options.conflict ?? {
+        id: 'session-abc', key: 'key', title: '', running: options.running ?? false, localFingerprint: 'local-fp',
+        remoteFingerprint: 'remote-fp', local: { events: 0 }, remote: { events: 0 },
+      })
+      : Promise.reject(new Error(options.conflictError))),
+    resolveConflict: vi.fn(() => options.conflictError === undefined
+      ? Promise.resolve(options.conflict ?? {
+        id: 'session-abc', key: 'key', title: '', running: options.running ?? false, localFingerprint: 'local-fp',
+        remoteFingerprint: 'remote-fp', local: { events: 0 }, remote: { events: 0 },
+      })
+      : Promise.reject(new Error(options.conflictError))),
+    pendingImages: vi.fn(() => Promise.resolve({ sessions: options.pendingImages ?? [] })),
     cleanupNow: vi.fn(() => Promise.resolve(options.status ?? statusView())),
     logs: vi.fn(() => Promise.resolve(options.logs ?? [])),
     getSettings: vi.fn(() => Promise.resolve({

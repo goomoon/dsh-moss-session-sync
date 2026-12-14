@@ -226,7 +226,8 @@ describe('SessionSyncService', () => {
       repoReady: false,
       running: false,
       lastRun: {
-        imported: 0, pushed: 0, archived: 0, deleted: 0, deletedUnselected: 0,
+        imported: 0, pushed: 0, tombstones: 0, localDeleted: 0, localDeletePending: 0,
+        deleted: 0, deletedUnselected: 0,
         adopted: 0, dropped: 0, conflicts: [],
       },
     })
@@ -236,7 +237,7 @@ describe('SessionSyncService', () => {
 
     const after = await service.syncNow()
     expect(after.configured).toBe(false)
-    expect(after.lastError).toContain('disabled or has no configured remote')
+    expect(after.lastError).toContain('session sync has no configured remote')
   })
 
   it('runs the startup pull when configured at boot, publishes the completion event, and reschedules on updates', async () => {
@@ -264,12 +265,14 @@ describe('SessionSyncService', () => {
     expect(service.status().configured).toBe(true)
     expect(service.status().repoReady).toBe(true)
     expect(service.status().lastRun).toEqual({
-      imported: 0, pushed: 0, archived: 0, deleted: 0, deletedUnselected: 0,
+      imported: 0, pushed: 0, tombstones: 0, localDeleted: 0, localDeletePending: 0,
+      deleted: 0, deletedUnselected: 0,
       adopted: 0, dropped: 0, conflicts: [],
     })
     expect(completed).toHaveLength(1)
     expect(completed[0]).toMatchObject({
-      imported: 0, pushed: 0, archived: 0, deleted: 0, deletedUnselected: 0,
+      imported: 0, pushed: 0, tombstones: 0, localDeleted: 0, localDeletePending: 0,
+      deleted: 0, deletedUnselected: 0,
       adopted: 0, dropped: 0, conflicts: [],
     })
 
@@ -328,6 +331,44 @@ describe('SessionSyncService', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('clears a persisted conflict state when local and cloud logs are equal', async () => {
+    previousDshHome = process.env.DSH_HOME
+    const root = await mkdtemp(join(tmpdir(), 'dsh-sync-service-stale-conflict-'))
+    roots.push(root)
+    const bare = join(root, 'remote.git')
+    await execFileAsync('git', ['init', '--bare', '-b', 'main', bare])
+    const artifact = sessionArtifact('session-a')
+    await seedRemote(bare, [
+      ...workspaceSeed(['session-a']),
+      { path: `conflicts/${WS_KEY}/session-a-other-host.jsonl`, content: artifact },
+    ])
+    const syncHome = join(root, 'moss-session-sync')
+    await mkdir(syncHome, { recursive: true })
+    await execFileAsync('git', ['clone', bare, join(syncHome, 'repo')])
+    await writeFile(
+      join(syncHome, 'session-states.json'),
+      JSON.stringify({ version: 1, states: { 'session-a': 'conflict' } }),
+    )
+    await writeFile(
+      join(syncHome, 'selection.json'),
+      JSON.stringify({ version: 2, sessionIds: ['session-a'] }),
+    )
+    const headers = [sessionHeader('session-a', '/work/demo')]
+    const rawFor = new Map([['session-a', artifact]])
+    const { service } = await compose({
+      settings: { enabled: false, remote: bare, branch: 'main' },
+      headers,
+      rawFor,
+      workspaces: fakeWorkspaceRegistry([{ title: WS_NAME, path: '/work/demo' }]),
+      delayMs: 60_000,
+      dshHome: root,
+    })
+
+    await service.selection()
+    await waitFor(() => service.status().sessionStates['session-a'] === 'synced', 'stale conflict state to clear')
+    expect(JSON.parse(readFileSync(join(syncHome, 'session-states.json'), 'utf8')).states['session-a']).toBe('synced')
   })
 
   it('arms automatic syncing when the master switch is turned on in the settings page', async () => {
@@ -745,7 +786,110 @@ describe('SessionSyncService', () => {
     const { service } = await compose()
 
     const status = await service.cleanupNow()
-    expect(status.cleanupError).toContain('disabled or has no configured remote')
+    expect(status.cleanupError).toContain('session sync has no configured remote')
+  })
+
+  it('removes a selected session from the shared set while keeping its local session', async () => {
+    previousDshHome = process.env.DSH_HOME
+    const root = await mkdtemp(join(tmpdir(), 'dsh-sync-service-remove-'))
+    roots.push(root)
+    const bare = join(root, 'remote.git')
+    await execFileAsync('git', ['init', '--bare', '-b', 'main', bare])
+    const project = join(root, 'project')
+    await mkdir(project, { recursive: true })
+    await seedRemote(bare, workspaceSeed(['session-a']))
+
+    const { service, persistence } = await compose({
+      settings: { enabled: true, remote: bare, branch: 'main', intervalMinutes: 5 },
+      delayMs: 20,
+      headers: [sessionHeader('session-a', project)],
+    })
+    await waitFor(() => service.status().lastSyncAt !== undefined, 'startup cycle before remove')
+
+    const result = await service.removeFromSync('session-a')
+    expect(result).toMatchObject({
+      id: 'session-a',
+      action: 'remove-sync',
+      removed: true,
+      deleted: false,
+      localDeleted: false,
+      pendingRemote: false,
+      tombstoneWritten: false,
+    })
+    const selection = JSON.parse((await execFileAsync('git', ['--git-dir', bare, 'show', 'main:sync.json'])).stdout) as { entries: unknown[] }
+    expect(selection.entries).toEqual([])
+    expect(await persistence.stat(SessionId('session-a'))).toBeDefined()
+    // Removing the sync never forbids selecting the session again later.
+    await expect(service.selectSession('session-a')).resolves.toBeDefined()
+  })
+
+  it('deletes a selected session across machines and defers local removal while the double is busy', async () => {
+    previousDshHome = process.env.DSH_HOME
+    const root = await mkdtemp(join(tmpdir(), 'dsh-sync-service-delete-'))
+    roots.push(root)
+    const bare = join(root, 'remote.git')
+    await execFileAsync('git', ['init', '--bare', '-b', 'main', bare])
+    const project = join(root, 'project')
+    await mkdir(project, { recursive: true })
+    await seedRemote(bare, workspaceSeed(['session-a']))
+
+    const { service, persistence } = await compose({
+      settings: { enabled: true, remote: bare, branch: 'main', intervalMinutes: 5 },
+      delayMs: 20,
+      headers: [sessionHeader('session-a', project)],
+    })
+    await waitFor(() => service.status().lastSyncAt !== undefined, 'startup cycle before delete')
+
+    const result = await service.deleteSession('session-a')
+    expect(result).toMatchObject({
+      id: 'session-a',
+      action: 'delete-session',
+      removed: true,
+      tombstoneWritten: true,
+      localDeletePending: true,
+      localDeferredReason: 'session-running',
+      pendingRemote: false,
+    })
+    expect(await persistence.stat(SessionId('session-a'))).toBeDefined()
+    const deletions = JSON.parse((await execFileAsync('git', ['--git-dir', bare, 'show', 'main:deletions.json'])).stdout) as {
+      deleted: { id: string }[]
+    }
+    expect(deletions.deleted.map(entry => entry.id)).toContain('session-a')
+    const selection = JSON.parse((await execFileAsync('git', ['--git-dir', bare, 'show', 'main:sync.json'])).stdout) as { entries: unknown[] }
+    expect(selection.entries).toEqual([])
+    // A permanent deletion tombstone blocks adding the same id back to sync.
+    await expect(service.selectSession('session-a')).rejects.toThrow(/permanently deleted/)
+  })
+
+  it('writes a tombstone for deleting an unsynchronized local session', async () => {
+    previousDshHome = process.env.DSH_HOME
+    const root = await mkdtemp(join(tmpdir(), 'dsh-sync-service-delete-local-'))
+    roots.push(root)
+    const bare = join(root, 'remote.git')
+    await execFileAsync('git', ['init', '--bare', '-b', 'main', bare])
+    const project = join(root, 'project')
+    await mkdir(project, { recursive: true })
+
+    const { service } = await compose({
+      settings: { enabled: true, remote: bare, branch: 'main', intervalMinutes: 5 },
+      delayMs: 20,
+      headers: [sessionHeader('session-local', project)],
+    })
+    await waitFor(() => service.status().lastSyncAt !== undefined, 'startup cycle before local delete')
+
+    const result = await service.deleteSession('session-local')
+    expect(result).toMatchObject({
+      id: 'session-local',
+      removed: false,
+      deleted: false,
+      localDeletePending: true,
+      tombstoneWritten: true,
+      pendingRemote: false,
+    })
+    const deletions = JSON.parse((await execFileAsync('git', ['--git-dir', bare, 'show', 'main:deletions.json'])).stdout) as {
+      deleted: { id: string }[]
+    }
+    expect(deletions.deleted.map(entry => entry.id)).toContain('session-local')
   })
 
   it('runs the periodic cleanup after cycles once the configured period elapses', async () => {

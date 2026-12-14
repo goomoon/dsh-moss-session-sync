@@ -14,6 +14,7 @@ import type { HostObservable, PropsHooks, PropsRuntime } from '@deepseek-ai/dsh-
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { SyncSectionController, SyncSectionState } from './controller.ts'
 import type { en } from './locales.ts'
+import { WorkspaceSyncActions } from './WorkspaceSyncActions.tsx'
 import css from './SyncStatusFooter.module.css'
 
 /** Refresh cadence for the footer status dot. */
@@ -131,16 +132,24 @@ export function SyncStatusFooter({
   // The tooltip rides the whole status segment (dot + text), not just the dot,
   // and a 300 ms delay beats the browser's ~700 ms native `title` by a lot.
   return (
-    <Tooltip label={tooltip} side="top" align="center" delayMs={300} portal>
-      <button
-        type="button"
-        className={clsx(css.status, !wide && css.rail)}
-        aria-label={tooltip}
-      >
-        <span className={clsx(css.dot, css[health])} aria-hidden="true" />
-        {wide && <span className={css.label}>{detail}</span>}
-      </button>
-    </Tooltip>
+    <>
+      <Tooltip label={tooltip} side="top" align="center" delayMs={300} portal>
+        <button
+          type="button"
+          className={clsx(css.status, !wide && css.rail)}
+          aria-label={tooltip}
+        >
+          <span className={clsx(css.dot, css[health])} aria-hidden="true" />
+          {wide && <span className={css.label}>{detail}</span>}
+        </button>
+      </Tooltip>
+      <WorkspaceSyncActions
+        wide={wide}
+        controller={controller}
+        useSnapshot={useSnapshot}
+        t={t}
+      />
+    </>
   )
 }
 
@@ -151,5 +160,4 @@ function secondsSince(iso: string | undefined): number | undefined {
   if (Number.isNaN(started)) return undefined
   return Math.max(0, Math.round((Date.now() - started) / 1000))
 }
-
 

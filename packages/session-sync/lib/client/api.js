@@ -35,6 +35,115 @@ const SYNC_NOW_PATH = '/moss-session-sync/sync-now';
 const CLEANUP_NOW_PATH = '/moss-session-sync/cleanup-now';
 const SETTINGS_PATH = '/moss-session-sync/settings';
 const LOGS_PATH = '/moss-session-sync/logs';
+const ATTACHMENTS_PENDING_PATH = '/moss-session-sync/attachments/pending';
+function decodeConflictTurn(value) {
+    if (typeof value !== 'object' || value === null)
+        return undefined;
+    const row = value;
+    if (typeof row['turn'] !== 'number')
+        return undefined;
+    return {
+        turn: row['turn'],
+        ...typeof row['startedAt'] === 'string' ? { startedAt: row['startedAt'] } : {},
+        ...typeof row['endedAt'] === 'string' ? { endedAt: row['endedAt'] } : {},
+        userText: typeof row['userText'] === 'string' ? row['userText'] : '',
+        assistantText: typeof row['assistantText'] === 'string' ? row['assistantText'] : '',
+        imageCount: typeof row['imageCount'] === 'number' ? row['imageCount'] : 0,
+        ...typeof row['outcome'] === 'string' ? { outcome: row['outcome'] } : {},
+    };
+}
+function decodeSessionAction(value) {
+    if (typeof value !== 'object' || value === null)
+        throw new Error('malformed session action response');
+    const row = value;
+    if (typeof row['id'] !== 'string'
+        || (row['action'] !== 'remove-sync' && row['action'] !== 'delete-session')
+        || typeof row['removed'] !== 'boolean'
+        || typeof row['deleted'] !== 'boolean'
+        || typeof row['localDeleted'] !== 'boolean'
+        || typeof row['localDeletePending'] !== 'boolean'
+        || typeof row['pendingRemote'] !== 'boolean'
+        || typeof row['tombstoneWritten'] !== 'boolean') {
+        throw new Error('malformed session action response');
+    }
+    if (row['localDeferredReason'] !== undefined
+        && row['localDeferredReason'] !== 'session-open'
+        && row['localDeferredReason'] !== 'session-running') {
+        throw new Error('malformed session action response');
+    }
+    return {
+        id: row['id'],
+        action: row['action'],
+        removed: row['removed'],
+        deleted: row['deleted'],
+        localDeleted: row['localDeleted'],
+        localDeletePending: row['localDeletePending'],
+        pendingRemote: row['pendingRemote'],
+        tombstoneWritten: row['tombstoneWritten'],
+        ...(row['localDeferredReason'] === undefined ? {} : {
+            localDeferredReason: row['localDeferredReason'],
+        }),
+    };
+}
+function decodeConflictSide(value) {
+    const row = (typeof value === 'object' && value !== null ? value : {});
+    const latestTurn = decodeConflictTurn(row['latestTurn']);
+    return {
+        events: typeof row['events'] === 'number' ? row['events'] : 0,
+        ...latestTurn !== undefined ? { latestTurn } : {},
+    };
+}
+function decodeConflictView(value) {
+    const view = (typeof value === 'object' && value !== null ? value : {});
+    return {
+        id: typeof view['id'] === 'string' ? view['id'] : '',
+        key: typeof view['key'] === 'string' ? view['key'] : '',
+        title: typeof view['title'] === 'string' ? view['title'] : '',
+        running: view['running'] === true,
+        localFingerprint: typeof view['localFingerprint'] === 'string' ? view['localFingerprint'] : '',
+        remoteFingerprint: typeof view['remoteFingerprint'] === 'string' ? view['remoteFingerprint'] : '',
+        local: decodeConflictSide(view['local']),
+        remote: decodeConflictSide(view['remote']),
+    };
+}
+function decodeAttachmentsView(value) {
+    const view = (typeof value === 'object' && value !== null ? value : {});
+    const sessions = [];
+    for (const item of Array.isArray(view['sessions']) ? view['sessions'] : []) {
+        if (typeof item !== 'object' || item === null)
+            continue;
+        const row = item;
+        if (typeof row['sessionId'] !== 'string')
+            continue;
+        const images = [];
+        for (const imageItem of Array.isArray(row['images']) ? row['images'] : []) {
+            if (typeof imageItem !== 'object' || imageItem === null)
+                continue;
+            const image = imageItem;
+            if (typeof image['attachmentId'] !== 'string')
+                continue;
+            images.push({
+                attachmentId: image['attachmentId'],
+                ...typeof image['name'] === 'string' ? { name: image['name'] } : {},
+                mediaType: typeof image['mediaType'] === 'string' ? image['mediaType'] : 'image/*',
+                bytes: typeof image['bytes'] === 'number' ? image['bytes'] : 0,
+                placeholderBytes: typeof image['placeholderBytes'] === 'number' ? image['placeholderBytes'] : 0,
+                width: typeof image['width'] === 'number' ? image['width'] : 0,
+                height: typeof image['height'] === 'number' ? image['height'] : 0,
+                originalAvailable: image['originalAvailable'] === true,
+                sessionIds: Array.isArray(image['sessionIds'])
+                    ? image['sessionIds'].filter((id) => typeof id === 'string')
+                    : [],
+            });
+        }
+        sessions.push({
+            sessionId: row['sessionId'],
+            title: typeof row['title'] === 'string' ? row['title'] : '',
+            images,
+        });
+    }
+    return { sessions };
+}
 /** Fetch one plugin endpoint and decode the JSON body; non-ok answers reject with the host's message. */
 async function requestJson(path, init) {
     const response = await fetch(path, init);
@@ -88,7 +197,9 @@ function decodeLastRun(value) {
     return {
         imported: count('imported'),
         pushed: count('pushed'),
-        archived: count('archived'),
+        tombstones: count('tombstones'),
+        localDeleted: count('localDeleted'),
+        localDeletePending: count('localDeletePending'),
         deleted: count('deleted'),
         deletedUnselected: count('deletedUnselected'),
         adopted: count('adopted'),
@@ -103,7 +214,7 @@ function decodeSessionStates(value) {
     const out = {};
     if (typeof value === 'object' && value !== null) {
         for (const [id, state] of Object.entries(value)) {
-            if (state === 'synced' || state === 'pending' || state === 'unclosed' || state === 'error')
+            if (state === 'synced' || state === 'pending' || state === 'unclosed' || state === 'error' || state === 'conflict')
                 out[id] = state;
         }
     }
@@ -243,7 +354,9 @@ function decodeLogEntries(value) {
             ...typeof record['durationMs'] === 'number' ? { durationMs: record['durationMs'] } : {},
             ...typeof record['imported'] === 'number' ? { imported: record['imported'] } : {},
             ...typeof record['pushed'] === 'number' ? { pushed: record['pushed'] } : {},
-            ...typeof record['archived'] === 'number' ? { archived: record['archived'] } : {},
+            ...typeof record['tombstones'] === 'number' ? { tombstones: record['tombstones'] } : {},
+            ...typeof record['localDeleted'] === 'number' ? { localDeleted: record['localDeleted'] } : {},
+            ...typeof record['localDeletePending'] === 'number' ? { localDeletePending: record['localDeletePending'] } : {},
             ...typeof record['deleted'] === 'number' ? { deleted: record['deleted'] } : {},
             ...Array.isArray(record['conflicts'])
                 ? { conflicts: record['conflicts'].filter((entry) => typeof entry === 'string') }
@@ -270,12 +383,37 @@ export class FetchSyncApi {
     async closeSession(id) {
         return decodeSelectionView(await requestJson(sessionPath(id), { method: 'DELETE' }));
     }
+    async removeFromSync(id) {
+        return decodeSessionAction(await requestJson(`${sessionPath(id)}/remove-sync`, { method: 'POST' }));
+    }
+    async deleteSession(id) {
+        return decodeSessionAction(await requestJson(`${sessionPath(id)}/delete`, { method: 'POST' }));
+    }
     async getRecords(id) {
         // The route answers `{ records: [...] }` (see SessionSyncRecordsView).
         return decodeRecords(await requestJson(`${sessionPath(id)}/records`));
     }
-    async syncNow() {
-        return decodeStatusView(await requestJson(SYNC_NOW_PATH, { method: 'POST' }));
+    async syncNow(imageDecisions) {
+        return decodeStatusView(await requestJson(SYNC_NOW_PATH, {
+            method: 'POST',
+            ...imageDecisions !== undefined ? {
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ imageDecisions }),
+            } : {},
+        }));
+    }
+    async conflict(id) {
+        return decodeConflictView(await requestJson(`${sessionPath(id)}/conflict`));
+    }
+    async resolveConflict(id, input) {
+        return decodeConflictView(await requestJson(`${sessionPath(id)}/conflict`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(input),
+        }));
+    }
+    async pendingImages() {
+        return decodeAttachmentsView(await requestJson(ATTACHMENTS_PENDING_PATH));
     }
     async cleanupNow() {
         return decodeStatusView(await requestJson(CLEANUP_NOW_PATH, { method: 'POST' }));

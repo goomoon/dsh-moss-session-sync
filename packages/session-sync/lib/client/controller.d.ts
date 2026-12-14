@@ -21,7 +21,7 @@
 import type { SnapshotStore } from './store.ts';
 import type { ObservableSnapshot } from './store.ts';
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client';
-import type { SessionSyncRecord, SessionSyncSelectionView, SessionSyncStatusView, SyncLogEntry } from '../api.ts';
+import type { SessionSyncConflictView, SessionSyncPendingImageSessionView, SessionSyncRecord, SessionSyncSessionActionView, SessionSyncSelectionView, SessionSyncStatusView, SyncLogEntry } from '../api.ts';
 import type { SyncApi } from './api.ts';
 /** Settings namespace owned by the host session-sync plugin. */
 export declare const SESSION_SYNC_SETTINGS_NAMESPACE = "moss-session-sync";
@@ -80,6 +80,10 @@ export interface SyncSectionState {
     sessionError: string | null;
     /** A manual git-space cleanup is awaiting the host pass. */
     cleaning: boolean;
+    /** Sessions whose images await an original/placeholder choice before a manual sync. */
+    attachmentPrompt: SessionSyncPendingImageSessionView[] | null;
+    /** Failure of the pending-image check. */
+    attachmentError: string | null;
 }
 /** What one session-row menu entry decides from. */
 export interface SyncMenuState {
@@ -177,6 +181,26 @@ export declare class SyncSectionController {
      */
     closeSession(id: string): Promise<string | undefined>;
     /**
+     * Remove one selected session from the shared sync set without deleting
+     * its local conversation. Re-reads the selection and status after the cycle.
+     * @param id - session to remove from sync.
+     * @returns the action result, or the failure message.
+     */
+    removeFromSync(id: string): Promise<{
+        result?: SessionSyncSessionActionView;
+        error?: string;
+    }>;
+    /**
+     * Delete a session (standard local action; also cross-device when selected).
+     * The host owns all checks and retries; the UI reports its returned state.
+     * @param id - session to delete.
+     * @returns the action result, or the failure message.
+     */
+    deleteSession(id: string): Promise<{
+        result?: SessionSyncSessionActionView;
+        error?: string;
+    }>;
+    /**
      * One session's synchronization records, newest first. Unlike the page
      * reads this rejects: the dialog renders its own loading and error states.
      * @param id - session whose records to read.
@@ -198,7 +222,21 @@ export declare class SyncSectionController {
      * Run one sync cycle now and accept the answered status view.
      * @returns the failure message, or undefined once the cycle settled.
      */
-    syncNow(): Promise<string | undefined>;
+    syncNow(imageDecisions?: Record<string, string>): Promise<string | undefined>;
+    /** One session's local/cloud conflict preview. */
+    getConflict(id: string): Promise<SessionSyncConflictView>;
+    /** Keep the whole local or cloud version and refresh the nearby views. */
+    resolveConflict(id: string, input: {
+        choice: 'local' | 'cloud';
+        localFingerprint: string;
+        remoteFingerprint: string;
+    }): Promise<SessionSyncConflictView>;
+    /** Apply the user's image choices and continue the manual sync. */
+    confirmImages(decisions: Record<string, string>): Promise<string | undefined>;
+    /** Close the image prompt without syncing. */
+    dismissImages(): void;
+    /** Open the image confirmation dialog for sessions with unconfirmed images. */
+    openImages(): Promise<void>;
     /**
      * Run one git-space cleanup now and accept the answered status view.
      * @returns the failure message, or undefined once the pass settled.

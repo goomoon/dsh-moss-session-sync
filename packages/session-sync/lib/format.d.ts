@@ -65,6 +65,12 @@ export declare const CONFLICTS_DIR = "conflicts";
 export declare const SYNC_ARCHIVE_VERSION = 1;
 /** File name of one workspace's archived-session list inside its directory. */
 export declare const ARCHIVE_NAME = "archived.json";
+/** Version of the repo-level deletion-tombstone file (`deletions.json`). */
+export declare const SYNC_DELETIONS_VERSION = 1;
+/** File name of the repo-level deletion-tombstone file. */
+export declare const DELETIONS_NAME = "deletions.json";
+/** File name of this machine's unconfirmed deletion queue (under the plugin home, not the repo). */
+export declare const PENDING_DELETIONS_NAME = "pending-deletions.json";
 /** File name of the repo-level synchronization selection. */
 export declare const SELECTION_NAME = "sync.json";
 /** How many sync records one session keeps; the oldest are dropped. */
@@ -101,6 +107,21 @@ export interface SyncSelection {
     updatedAt: string;
     /** Selected sessions, in stored order. */
     entries: SyncSelectionEntry[];
+}
+/** One permanent deletion tombstone, shared by every machine through `deletions.json`. */
+export interface SessionDeletionEntry {
+    /** Deleted session id; the cross-machine key. */
+    id: SessionId;
+    /** ISO-8601 instant the deletion was requested. */
+    deletedAt: string;
+    /** Hostname that requested the deletion (diagnostics only). */
+    deletedBy: string;
+    /** Repo workspace key, when known (display and cleanup hint only). */
+    workspaceKey?: string;
+    /** Workspace display name, when known. */
+    workspaceName?: string;
+    /** Session title, when known. */
+    title?: string;
 }
 /** Direction of one recorded synchronization of a session. */
 export type SyncRecordDirection = 'push' | 'pull';
@@ -207,6 +228,8 @@ export declare function recordsRepoPath(key: string, id: SessionId): string;
 export declare function conflictRepoPath(key: string, id: SessionId, host: string): string;
 /** Repo-relative path of one workspace's archive list, `workspaces/<key>/archived.json`. */
 export declare function archiveRepoPath(key: string): string;
+/** Repo-relative path of the permanent deletion-tombstone file. */
+export declare function deletionsRepoPath(): string;
 /** Repo-relative path of one workspace's manifest, `workspaces/<key>/manifest.json`. */
 export declare function manifestRepoPath(key: string): string;
 /** Repo-relative path of the synchronization selection, `sync.json` at the worktree root. */
@@ -274,6 +297,24 @@ export declare function mergeRecords(existing: readonly SessionSyncRecord[], inc
 export declare function parseArchiveList(text: string): SessionId[];
 /** Serialize a workspace archive list canonically: sorted, deduplicated, versioned. */
 export declare function serializeArchiveList(ids: readonly SessionId[]): string;
+/**
+ * Merge deletion tombstones by session id. A tombstone is permanent, so the
+ * earliest deletion time wins; missing display hints are filled from any later
+ * copy. The result is sorted by id so every machine writes the same text.
+ * @param groups - tombstone lists from the repo, the local pending queue, etc.
+ * @returns the deduplicated list, ordered by id.
+ */
+export declare function mergeDeletions(...groups: readonly (readonly SessionDeletionEntry[])[]): SessionDeletionEntry[];
+/**
+ * Parse the repo deletion-tombstone file. Malformed content rejects instead of
+ * silently dropping tombstones: forgetting a tombstone would let an old
+ * machine resurrect a deleted session.
+ * @param text - raw `deletions.json` text.
+ * @returns the decoded tombstones, merged and sorted by id.
+ */
+export declare function parseDeletions(text: string): SessionDeletionEntry[];
+/** Serialize deletion tombstones canonically: stable field and id order. */
+export declare function serializeDeletions(entries: readonly SessionDeletionEntry[]): string;
 /**
  * Parse this machine's synchronization anchor. Unlike the repo artifacts this
  * file is machine-local recovery state, not shared data: a missing file is the

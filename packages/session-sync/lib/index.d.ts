@@ -56,6 +56,7 @@ import type { SessionSyncRecord } from './format.ts';
 import type { SyncLogEntry } from './log.ts';
 import { Config } from './settings.ts';
 import type { ConfigInput, SessionSyncSettings } from './settings.ts';
+import type { SessionSyncAttachmentsView, SessionSyncConflictView, SessionSyncSessionActionView } from './api.ts';
 export { Config, DEFAULT_BRANCH, DEFAULT_CLEANUP_KEEP_COMMITS, DEFAULT_CLEANUP_PERIOD_HOURS, DEFAULT_INTERVAL_MINUTES, DEFAULT_STARTUP_SYNC_DELAY_MS, SESSION_SYNC_NAMESPACE, readSettings, validateSessionSyncSettings, } from './settings.ts';
 export type { ConfigInput, SessionSyncCleanupSettings, SessionSyncSettings } from './settings.ts';
 export { assignWorkspaceKey, compareLogs, decideSelectionSync, foldTitle, runSyncCycle } from './engine.ts';
@@ -69,7 +70,7 @@ export type { SyncLogEntry, SyncLogKind } from './log.ts';
 export { CLEANUP_NOW_PATH, LOGS_PATH, SELECTION_PATH, SESSIONS_PATH, SETTINGS_PATH, STATUS_PATH, SYNC_NOW_PATH, parseSessionRoute, registerSessionSyncRoutes, } from './routes.ts';
 export type { SessionRoute, SessionSyncWebServer, SessionSyncRoutesService } from './routes.ts';
 export { isSettingsPatch } from './api.ts';
-export type { SessionSyncErrorView, SessionSyncLogsView, SessionSyncPendingView, SessionSyncRecordsView, SessionSyncSelectionSessionView, SessionSyncSelectionView, SessionSyncSelectionWorkspaceView, SessionSyncSettingsView, SessionSyncStatusView, } from './api.ts';
+export type { SessionSyncAttachmentsView, SessionSyncConflictSideView, SessionSyncConflictTurnView, SessionSyncConflictView, SessionSyncErrorView, SessionSyncLogsView, SessionSyncPendingImageView, SessionSyncPendingImageSessionView, SessionSyncPendingView, SessionSyncRecordsView, SessionSyncSessionActionView, SessionSyncSelectionSessionView, SessionSyncSelectionView, SessionSyncSelectionWorkspaceView, SessionSyncSettingsView, SessionSyncStatusView, } from './api.ts';
 export { MANIFEST_NAME, SELECTION_NAME, SYNC_ARTIFACT_VERSION, SYNC_RECORD_LIMIT, SYNC_SELECTION_VERSION, SYNC_STATE_VERSION, WORKSPACES_DIR, mergeRecords, parseManifest, parseSelection, serializeManifest, serializeSelection, } from './format.ts';
 export type { LocalSelection, SessionSyncRecord, SyncRecordDirection, SyncRecordResult, SyncSelection, SyncSelectionEntry, SyncState, WorkspaceManifest, } from './format.ts';
 export { SWITCH_NOTICE_PLUGIN, SWITCH_NOTICE_SUMMARY, SWITCH_NOTICE_TEXT, createSwitchNoticeMessage, withSwitchNotice, } from './switch-notice.ts';
@@ -80,9 +81,13 @@ export interface SessionSyncCompleted {
     imported: number;
     /** Sessions whose repo artifact the completed cycle updated. */
     pushed: number;
-    /** Sessions this machine newly marked archived from the repo's archive lists. */
-    archived: number;
-    /** Archived sessions' repo artifacts deleted by the completed cycle. */
+    /** Permanent deletion tombstones known after this cycle. */
+    tombstones: number;
+    /** Local sessions deleted after their tombstones were applied. */
+    localDeleted: number;
+    /** Local sessions waiting for the user to close them before deletion. */
+    localDeletePending: number;
+    /** Tombstoned sessions' repo artifacts deleted by the completed cycle. */
     deleted: number;
     /** Repo artifacts the completed cycle retired because the selection dropped them. */
     deletedUnselected: number;
@@ -164,6 +169,10 @@ export declare class SessionSyncService extends Service {
     private marksLoaded;
     /** Serialized marks persistence so concurrent writes cannot interleave. */
     private marksWrite;
+    /** Image choices collected from the confirmation dialog for the next cycle. */
+    private pendingAttachmentDecisions;
+    /** Image refs listed by the last pending-images call, used to guard preview reads. */
+    private previewableAttachments;
     /** @param ctx - plugin context. */
     constructor(ctx: Context, config: Config);
     /** Validate the resolved config, arm the timer plus startup pull, and serve the web API when a web server exists. */
@@ -188,7 +197,44 @@ export declare class SessionSyncService extends Service {
      * instead of running.
      * @returns the status view after the cycle settles.
      */
-    syncNow(): Promise<import('./api.ts').SessionSyncStatusView>;
+    syncNow(imageDecisions?: Record<string, string>): Promise<import('./api.ts').SessionSyncStatusView>;
+    /**
+     * Read one selected session's local/cloud conflict preview.
+     * @param id - session id (web API surface).
+     */
+    conflict(id: string): Promise<SessionSyncConflictView>;
+    /**
+     * Resolve one session conflict by keeping the whole local or cloud version.
+     * @param id - session id (web API surface).
+     * @param input - chosen side and the fingerprints of the previewed versions.
+     */
+    resolveConflict(id: string, input: {
+        choice: 'local' | 'cloud';
+        localFingerprint: string;
+        remoteFingerprint: string;
+    }): Promise<import('./conflict.ts').SessionConflictView>;
+    /**
+     * Images carried by selected local sessions that still have no recorded
+     * original/placeholder decision. They are shown before a manual sync.
+     */
+    pendingImages(): Promise<SessionSyncAttachmentsView>;
+    /**
+     * Read a preview image for the attachment-confirmation dialog. Only images
+     * listed by the most recent pending-images call are readable.
+     * @param id - original attachment id.
+     * @param variant - original bytes or the bundled placeholder image.
+     * @returns image bytes and media type, or `undefined` when not permitted.
+     */
+    attachmentPreview(id: string, variant: 'original' | 'placeholder'): Promise<{
+        bytes: Uint8Array;
+        mediaType: string;
+    } | undefined>;
+    /** Repo key for one selected session id. */
+    private sessionKey;
+    /** Build the engine dependency bundle shared by cycles and conflict resolution. */
+    private engineDeps;
+    /** Whether the agent for one session is currently running a turn. */
+    private isSessionRunning;
     /**
      * Run one git-space cleanup pass on demand, answering the fresh status
      * view. A sync cycle in flight is awaited first (both drive the same
@@ -211,14 +257,28 @@ export declare class SessionSyncService extends Service {
     private sessionStatesPath;
     /** Read the cache written by the last run (missing file is not an error). */
     private loadSessionStates;
+    /**
+     * Paint conflicts that already exist in the repo (for example after an
+     * upgrade, or when another machine pushed while this one was closed) before
+     * the next synchronization cycle runs.
+     */
+    private refreshConflictStates;
     /** Persist the states so the next start paints before its first cycle. */
     private persistSessionStates;
     /** Path of this machine's selection mirror under the harness home. */
     private selectionPath;
     /** Path of this machine's synchronization anchor under the harness home. */
     private statePath;
+    /** Path of this machine's not-yet-pushed deletion queue. */
+    private pendingDeletionsPath;
     /** Write one machine-local file, serializing concurrent writes (fail-soft). */
     private writeLocal;
+    /** Write one machine-local file and surface failures to the caller (used for tombstones). */
+    private writeLocalStrict;
+    /** Read this machine's unsynced deletion tombstones. A corrupt queue is an error, not empty. */
+    private readPendingDeletions;
+    /** Persist this machine's unsynced deletion tombstones. */
+    private writePendingDeletions;
     /** Read one machine-local JSON file; a missing file is the ordinary fresh state. */
     private readLocal;
     /**
@@ -261,6 +321,8 @@ export declare class SessionSyncService extends Service {
      * @returns the fresh selection tree.
      */
     selectSession(id: string): Promise<import('./api.ts').SessionSyncSelectionView>;
+    /** Whether a permanent deletion tombstone (repo or local queue) forbids this id. */
+    private isTombstoned;
     /**
      * Close synchronization for one session. It leaves the shared selection, so
      * every machine stops syncing it; the local session file is never touched.
@@ -268,6 +330,34 @@ export declare class SessionSyncService extends Service {
      * @returns the fresh selection tree.
      */
     closeSession(id: string): Promise<import('./api.ts').SessionSyncSelectionView>;
+    /**
+     * Remove one selected session from the shared synchronization collection.
+     * The local conversation is kept; the shared snapshot removal teaches every
+     * machine to drop the session from its own sync set, and the next cycles
+     * clean the repo artifacts, records, conflicts, and exclusive attachments.
+     * @param id - the session id from the row menu or selection tree.
+     * @returns the action result, including whether the shared cleanup is pending.
+     */
+    removeFromSync(id: string): Promise<SessionSyncSessionActionView>;
+    /**
+     * Standard delete-session action. It always writes a durable tombstone, so a
+     * session that is not currently in sync can still be deleted on another
+     * machine whose sync set was stale. If the session is selected, it also
+     * leaves the shared selection and lets the next cycle clean the repo; the
+     * local session is deleted now when safe, or after it is closed.
+     * @param id - the session id from the row menu or selection tree.
+     * @returns the action result and any deferred-deletion reason.
+     */
+    deleteSession(id: string): Promise<SessionSyncSessionActionView>;
+    /** Whether this machine still stores a session with this id. */
+    private hasLocalSession;
+    /**
+     * Delete one local session directory when it is neither open nor running.
+     * @returns done=true when the session is gone, else the reason it was deferred.
+     */
+    private deleteLocalSessionSafely;
+    /** Wait for cycles already launched (including a relaunch from a selection edit). */
+    private waitForCycles;
     /**
      * One session's synchronization records for the row menu's dialog.
      * @param id - the session id.

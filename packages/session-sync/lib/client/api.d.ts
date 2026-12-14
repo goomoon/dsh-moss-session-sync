@@ -20,7 +20,7 @@
  * engine uses.
  * @module dsh-moss-session-sync/client/api
  */
-import type { SessionSyncRecord, SessionSyncSelectionView, SessionSyncSettingsView, SessionSyncStatusView, SyncLogEntry } from '../api.ts';
+import type { SessionSyncAttachmentsView, SessionSyncConflictView, SessionSyncRecord, SessionSyncSessionActionView, SessionSyncSelectionView, SessionSyncSettingsView, SessionSyncStatusView, SyncLogEntry } from '../api.ts';
 /** The plugin's HTTP surface as the page, the row menu, and the dialog consume it. */
 export interface SyncApi {
     /** The read-only sync status view. */
@@ -31,10 +31,24 @@ export interface SyncApi {
     selectSession(id: string): Promise<SessionSyncSelectionView>;
     /** Close sync for one session; answers the fresh selection tree. */
     closeSession(id: string): Promise<SessionSyncSelectionView>;
+    /** Remove one selected session from sync, keeping local logs. */
+    removeFromSync(id: string): Promise<SessionSyncSessionActionView>;
+    /** Delete one session locally and, when selected, across synced machines. */
+    deleteSession(id: string): Promise<SessionSyncSessionActionView>;
     /** One session's synchronization records, newest first. */
     getRecords(id: string): Promise<SessionSyncRecord[]>;
     /** Run one cycle now, answering the fresh status view. */
-    syncNow(): Promise<SessionSyncStatusView>;
+    syncNow(imageDecisions?: Record<string, string>): Promise<SessionSyncStatusView>;
+    /** One selected session's conflict preview. */
+    conflict(id: string): Promise<SessionSyncConflictView>;
+    /** Resolve one conflict by keeping the whole local or cloud version. */
+    resolveConflict(id: string, input: {
+        choice: 'local' | 'cloud';
+        localFingerprint: string;
+        remoteFingerprint: string;
+    }): Promise<SessionSyncConflictView>;
+    /** Images still awaiting an original/placeholder choice. */
+    pendingImages(): Promise<SessionSyncAttachmentsView>;
     /** Run one git-space cleanup now, answering the fresh status view. */
     cleanupNow(): Promise<SessionSyncStatusView>;
     /** Recent cycle-log records, newest first. */
@@ -50,8 +64,17 @@ export declare class FetchSyncApi implements SyncApi {
     getSelection(): Promise<SessionSyncSelectionView>;
     selectSession(id: string): Promise<SessionSyncSelectionView>;
     closeSession(id: string): Promise<SessionSyncSelectionView>;
+    removeFromSync(id: string): Promise<SessionSyncSessionActionView>;
+    deleteSession(id: string): Promise<SessionSyncSessionActionView>;
     getRecords(id: string): Promise<SessionSyncRecord[]>;
-    syncNow(): Promise<SessionSyncStatusView>;
+    syncNow(imageDecisions?: Record<string, string>): Promise<SessionSyncStatusView>;
+    conflict(id: string): Promise<SessionSyncConflictView>;
+    resolveConflict(id: string, input: {
+        choice: 'local' | 'cloud';
+        localFingerprint: string;
+        remoteFingerprint: string;
+    }): Promise<SessionSyncConflictView>;
+    pendingImages(): Promise<SessionSyncAttachmentsView>;
     cleanupNow(): Promise<SessionSyncStatusView>;
     logs(limit?: number): Promise<SyncLogEntry[]>;
     getSettings(): Promise<SessionSyncSettingsView>;

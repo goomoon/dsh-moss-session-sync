@@ -84,6 +84,15 @@ export const SYNC_ARCHIVE_VERSION = 1
 /** File name of one workspace's archived-session list inside its directory. */
 export const ARCHIVE_NAME = 'archived.json'
 
+/** Version of the repo-level deletion-tombstone file (`deletions.json`). */
+export const SYNC_DELETIONS_VERSION = 1
+
+/** File name of the repo-level deletion-tombstone file. */
+export const DELETIONS_NAME = 'deletions.json'
+
+/** File name of this machine's unconfirmed deletion queue (under the plugin home, not the repo). */
+export const PENDING_DELETIONS_NAME = 'pending-deletions.json'
+
 /** File name of the repo-level synchronization selection. */
 export const SELECTION_NAME = 'sync.json'
 
@@ -124,6 +133,22 @@ export interface SyncSelection {
   updatedAt: string
   /** Selected sessions, in stored order. */
   entries: SyncSelectionEntry[]
+}
+
+/** One permanent deletion tombstone, shared by every machine through `deletions.json`. */
+export interface SessionDeletionEntry {
+  /** Deleted session id; the cross-machine key. */
+  id: SessionId
+  /** ISO-8601 instant the deletion was requested. */
+  deletedAt: string
+  /** Hostname that requested the deletion (diagnostics only). */
+  deletedBy: string
+  /** Repo workspace key, when known (display and cleanup hint only). */
+  workspaceKey?: string
+  /** Workspace display name, when known. */
+  workspaceName?: string
+  /** Session title, when known. */
+  title?: string
 }
 
 /** Direction of one recorded synchronization of a session. */
@@ -454,6 +479,11 @@ export function archiveRepoPath(key: string): string {
   return `${workspaceRepoDir(key)}/${ARCHIVE_NAME}`
 }
 
+/** Repo-relative path of the permanent deletion-tombstone file. */
+export function deletionsRepoPath(): string {
+  return DELETIONS_NAME
+}
+
 /** Repo-relative path of one workspace's manifest, `workspaces/<key>/manifest.json`. */
 export function manifestRepoPath(key: string): string {
   return `${workspaceRepoDir(key)}/${MANIFEST_NAME}`
@@ -732,6 +762,119 @@ export function parseArchiveList(text: string): SessionId[] {
 export function serializeArchiveList(ids: readonly SessionId[]): string {
   const unique = [...new Set(ids.map(String))].sort()
   return JSON.stringify({ version: SYNC_ARCHIVE_VERSION, sessionIds: unique }) + '\n'
+}
+
+/**
+ * Merge deletion tombstones by session id. A tombstone is permanent, so the
+ * earliest deletion time wins; missing display hints are filled from any later
+ * copy. The result is sorted by id so every machine writes the same text.
+ * @param groups - tombstone lists from the repo, the local pending queue, etc.
+ * @returns the deduplicated list, ordered by id.
+ */
+export function mergeDeletions(
+  ...groups: readonly (readonly SessionDeletionEntry[])[]
+): SessionDeletionEntry[] {
+  const byId = new Map<string, SessionDeletionEntry>()
+  const mergeInto = (current: SessionDeletionEntry, incoming: SessionDeletionEntry): SessionDeletionEntry => {
+    const currentTime = Date.parse(current.deletedAt)
+    const incomingTime = Date.parse(incoming.deletedAt)
+    const earliest = incomingTime < currentTime ? incoming : current
+    const later = incomingTime < currentTime ? current : incoming
+    const workspaceKey = earliest.workspaceKey ?? later.workspaceKey
+    const workspaceName = earliest.workspaceName ?? later.workspaceName
+    const title = earliest.title ?? later.title
+    return {
+      id: earliest.id,
+      deletedAt: earliest.deletedAt,
+      deletedBy: earliest.deletedBy,
+      ...(workspaceKey === undefined ? {} : { workspaceKey }),
+      ...(workspaceName === undefined ? {} : { workspaceName }),
+      ...(title === undefined ? {} : { title }),
+    }
+  }
+  for (const group of groups) {
+    for (const entry of group) {
+      const key = String(entry.id)
+      const current = byId.get(key)
+      byId.set(key, current === undefined ? entry : mergeInto(current, entry))
+    }
+  }
+  return [...byId.values()].sort((left, right) =>
+    String(left.id) < String(right.id) ? -1 : String(left.id) > String(right.id) ? 1 : 0,
+  )
+}
+
+/**
+ * Parse the repo deletion-tombstone file. Malformed content rejects instead of
+ * silently dropping tombstones: forgetting a tombstone would let an old
+ * machine resurrect a deleted session.
+ * @param text - raw `deletions.json` text.
+ * @returns the decoded tombstones, merged and sorted by id.
+ */
+export function parseDeletions(text: string): SessionDeletionEntry[] {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    throw new Error('deletions: not valid JSON')
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('deletions: not a JSON object')
+  }
+  const file = parsed as Partial<{ version: unknown; deleted: unknown }>
+  if (file.version !== SYNC_DELETIONS_VERSION) {
+    throw new Error(`deletions: unsupported version ${String(file.version)}`)
+  }
+  if (!Array.isArray(file.deleted)) {
+    throw new Error('deletions: deleted is not an array')
+  }
+  const entries: SessionDeletionEntry[] = []
+  for (const raw of file.deleted) {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      throw new Error('deletions: entry is not a JSON object')
+    }
+    const entry = raw as Partial<Record<keyof SessionDeletionEntry, unknown>>
+    if (typeof entry.id !== 'string' || !SESSION_ID_PATTERN.test(entry.id)) {
+      throw new Error(`deletions: invalid session id ${JSON.stringify(entry.id)}`)
+    }
+    if (!isIsoInstant(entry.deletedAt)) {
+      throw new Error(`deletions: invalid deletedAt for ${entry.id}`)
+    }
+    if (!isNonBlankString(entry.deletedBy)) {
+      throw new Error(`deletions: invalid deletedBy for ${entry.id}`)
+    }
+    if (entry.workspaceKey !== undefined && !isNonBlankString(entry.workspaceKey)) {
+      throw new Error(`deletions: invalid workspaceKey for ${entry.id}`)
+    }
+    if (entry.workspaceName !== undefined && !isNonBlankString(entry.workspaceName)) {
+      throw new Error(`deletions: invalid workspaceName for ${entry.id}`)
+    }
+    if (entry.title !== undefined && typeof entry.title !== 'string') {
+      throw new Error(`deletions: invalid title for ${entry.id}`)
+    }
+    entries.push({
+      id: SessionId(entry.id),
+      deletedAt: entry.deletedAt,
+      deletedBy: entry.deletedBy,
+      ...(entry.workspaceKey === undefined ? {} : { workspaceKey: entry.workspaceKey }),
+      ...(entry.workspaceName === undefined ? {} : { workspaceName: entry.workspaceName }),
+      ...(entry.title === undefined ? {} : { title: entry.title }),
+    })
+  }
+  return mergeDeletions(entries)
+}
+
+/** Serialize deletion tombstones canonically: stable field and id order. */
+export function serializeDeletions(entries: readonly SessionDeletionEntry[]): string {
+  const deleted = mergeDeletions(entries).map(entry => ({
+    id: String(entry.id),
+    deletedAt: entry.deletedAt,
+    deletedBy: entry.deletedBy,
+    ...(entry.workspaceKey === undefined ? {} : { workspaceKey: entry.workspaceKey }),
+    ...(entry.workspaceName === undefined ? {} : { workspaceName: entry.workspaceName }),
+    ...(entry.title === undefined ? {} : { title: entry.title }),
+  }))
+  return JSON.stringify({ version: SYNC_DELETIONS_VERSION, deleted }) + '\n'
 }
 
 /**

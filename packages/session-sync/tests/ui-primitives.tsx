@@ -194,6 +194,10 @@ export const IconFolderOpenRegular = icon('IconFolderOpenRegular')
 export const IconFolderCloseRegular = icon('IconFolderCloseRegular')
 export const IconTriangleRightFillRegular = icon('IconTriangleRightFillRegular')
 export const IconEllipsisOutlineRegular = icon('IconEllipsisOutlineRegular')
+export const IconBranchOutlineRegular = icon('IconBranchOutlineRegular')
+export const IconRefreshOutlineRegular = icon('IconRefreshOutlineRegular')
+export const IconPauseOutlineRegular = icon('IconPauseOutlineRegular')
+export const IconPlayOutlineRegular = icon('IconPlayOutlineRegular')
 
 /**
  * Hover tooltip. The real primitive renders a portal that appears after

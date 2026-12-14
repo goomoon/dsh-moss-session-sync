@@ -51,6 +51,7 @@ async function mount(options: {
     // The page hands the records request to the collection rows; the dialog
     // itself is another surface's concern.
     requestRecords: vi.fn(),
+    requestAction: vi.fn(),
   }
   const props: SyncSectionProps = {
     ...injected,
@@ -60,7 +61,7 @@ async function mount(options: {
   }
   const view = render(<SyncSection {...props} />)
   await waitFor(() => { expect(controller.store.getSnapshot().status).toBe('ready') })
-  return { view, api, form, controller }
+  return { view, api, form, controller, injected }
 }
 
 /** The configured section most tree/status specs start from. */
@@ -86,6 +87,7 @@ describe('SyncSection', () => {
       controller={controller}
       useSnapshot={bindSnapshotSelector(controller.store)}
       requestRecords={vi.fn()}
+      requestAction={vi.fn()}
       t={t}
     />)
     expect(screen.getByText(t('intro'))).toBeTruthy()
@@ -203,8 +205,9 @@ describe('SyncSection', () => {
           lastError: 'git push failed',
           lastErrorAt: '2026-08-16T00:05:00.000Z',
           lastRun: {
-            imported: 2, pushed: 1, archived: 3, deleted: 0, deletedUnselected: 4,
-            adopted: 5, dropped: 6, conflicts: ['conflicts/demo/a-h.jsonl'],
+            imported: 2, pushed: 1, tombstones: 3, localDeleted: 7, localDeletePending: 1,
+            deleted: 0, deletedUnselected: 4, adopted: 5, dropped: 6,
+            conflicts: ['conflicts/demo/a-h.jsonl'],
           },
         }),
       }),
@@ -214,7 +217,9 @@ describe('SyncSection', () => {
     expect(screen.getByText([
       t('imported', { count: 2 }),
       t('pushed', { count: 1 }),
-      t('archived', { count: 3 }),
+      t('tombstones', { count: 3 }),
+      t('localDeleted', { count: 7 }),
+      t('localDeletePending', { count: 1 }),
       t('deletedUnselected', { count: 4 }),
       t('adopted', { count: 5 }),
       t('dropped', { count: 6 }),
@@ -357,7 +362,7 @@ describe('SyncSection selection tree', () => {
     expect(screen.queryByText(t('workspaceUnmatched'))).toBeNull()
   })
 
-  it('closes sync from a row and re-renders the answered tree', async () => {
+  it('raises remove-sync from a row for the confirmation dialog', async () => {
     const before = selectionView({
       workspaces: [{ key: 'ws-1', name: 'demo', matched: true, matches: 1, sessions: [selectionSession({ id: 's1', title: 'Demo session' })] }],
       total: 1,
@@ -367,34 +372,28 @@ describe('SyncSection selection tree', () => {
     const mounted = await mount({ settingsValue: configured, api })
     expect(screen.getByText('Demo session')).toBeTruthy()
 
-    api.closeSession.mockImplementation(() => Promise.resolve(after))
     fireEvent.click(screen.getByRole('button', { name: t('sessionMenuAria', { name: 'Demo session' }) }))
-    fireEvent.click(screen.getByRole('menuitem', { name: t('closeSync') }))
-    await waitFor(() => { expect(api.closeSession).toHaveBeenCalledWith('s1') })
-    // The row is gone and the page refreshes the routed selection it answered.
-    await waitFor(() => { expect(screen.queryByText('Demo session')).toBeNull() })
-    expect(screen.getByText(t('selectionEmptyTitle'))).toBeTruthy()
-    expect(mounted.controller.store.getSnapshot().selection).toBe(after)
-    expect(api.getSelection).toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('menuitem', { name: t('removeSync') }))
+    expect(mounted.injected.requestAction).toHaveBeenCalledWith('s1', 'Demo session', 'remove-sync', true)
+    // The action dialog owns the mutation; the tree still shows the row here.
+    expect(screen.getByText('Demo session')).toBeTruthy()
   })
 
-  it('reports a refused close beside the tree', async () => {
-    const api = fakeSyncApi({
+  it('raises delete-session from a row for the confirmation dialog', async () => {
+    const mounted = await mount({
       settingsValue: configured,
-      selection: selectionView({
-        workspaces: [{ key: 'ws-1', name: 'demo', matched: true, matches: 1, sessions: [selectionSession({ id: 's1' })] }],
-        total: 1,
+      api: fakeSyncApi({
+        settingsValue: configured,
+        selection: selectionView({
+          workspaces: [{ key: 'ws-1', name: 'demo', matched: true, matches: 1, sessions: [selectionSession({ id: 's1', title: 'Demo session' })] }],
+          total: 1,
+        }),
+        status: statusView({ configured: true }),
       }),
-      sessionError: 'unknown session',
     })
-    await mount({ settingsValue: configured, api })
-    fireEvent.click(screen.getByRole('button', { name: t('sessionMenuAria', { name: 's1' }) }))
-    fireEvent.click(screen.getByRole('menuitem', { name: t('closeSync') }))
-    await waitFor(() => {
-      expect(screen.getByText(t('sessionActionFailed', { message: 'unknown session' }))).toBeTruthy()
-    })
-    // The row stays: nothing was closed.
-    expect(screen.getByRole('button', { name: t('sessionMenuAria', { name: 's1' }) })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: t('sessionMenuAria', { name: 'Demo session' }) }))
+    fireEvent.click(screen.getByRole('menuitem', { name: t('deleteSession') }))
+    expect(mounted.injected.requestAction).toHaveBeenCalledWith('s1', 'Demo session', 'delete-session', true)
   })
 
   it('reports a failed selection read without hiding the saved settings', async () => {

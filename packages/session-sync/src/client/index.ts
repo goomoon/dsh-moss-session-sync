@@ -48,6 +48,12 @@ import { SessionSyncMenuItem } from './SessionSyncMenuItem.tsx'
 import type { SessionSyncMenuItemInjected } from './SessionSyncMenuItem.tsx'
 import { SessionSyncDialog } from './SessionSyncDialog.tsx'
 import type { SessionSyncDialogInjected, SyncRecordsRequest } from './SessionSyncDialog.tsx'
+import { SessionSyncConflictDialog } from './SessionSyncConflictDialog.tsx'
+import type { SessionSyncConflictDialogInjected, SyncConflictRequest } from './SessionSyncConflictDialog.tsx'
+import { SessionSyncActionDialog } from './SessionSyncActionDialog.tsx'
+import type { SessionSyncActionDialogInjected, SyncActionRequest } from './SessionSyncActionDialog.tsx'
+import { SessionSyncAttachmentDialog } from './SessionSyncAttachmentDialog.tsx'
+import type { SessionSyncAttachmentDialogInjected } from './SessionSyncAttachmentDialog.tsx'
 import { SyncSectionController, SESSION_SYNC_SETTINGS_NAMESPACE } from './controller.ts'
 import type { SyncMenuState, SyncSectionState, SyncSettingsDraft } from './controller.ts'
 import { createSnapshotStore } from './store.ts'
@@ -118,9 +124,47 @@ export function apply(ctx: ClientContext): void {
   // uses for its rename dialog) because the row unmounts with its menu while
   // the dialog must outlive it — no React context crosses the slot boundary.
   const recordsRequest = createSnapshotStore<SyncRecordsRequest | null>(null)
+  // Conflict resolution request: raised by the row's conflict button; the
+  // dialog outlives the row and shows both sides until the user chooses.
+  const conflictRequest = createSnapshotStore<SyncConflictRequest | null>(null)
+  // Remove-sync/delete-session confirmation request: raised by the row menu
+  // and the selection tree, answered by the frame-wide overlay dialog.
+  const actionRequest = createSnapshotStore<SyncActionRequest | null>(null)
   // Registration-time text (the nav label thunk) and the inject faces share
   // one bound translate; copy freshness rides the locale revision.
   const t = ctx.locale.bind(NS) as SyncSectionInjected['t']
+  // Composer blocks raised by an open conflict dialog. Tracked so plugin
+  // disposal can clear them instead of leaving an input disabled.
+  const composerHolds = new Set<() => void>()
+  const holdComposer = (sessionId: string): (() => void) => {
+    try {
+      const conversation = (ctx as unknown as { get(name: string): unknown }).get('conversation') as {
+        blocks?: {
+          set(id: string, block: { reason: string } | undefined): void
+          storeFor(id: string): { getSnapshot(): { reason?: string } | undefined }
+        }
+      } | undefined
+      const blocks = conversation?.blocks
+      if (blocks === undefined) return () => {}
+      // Do not overwrite a block another plugin already raised.
+      if (blocks.storeFor(sessionId).getSnapshot() !== undefined) return () => {}
+      const block = { reason: t('conflictComposerLocked') }
+      blocks.set(sessionId, block)
+      let released = false
+      const release = (): void => {
+        if (released) return
+        released = true
+        composerHolds.delete(release)
+        try {
+          if (blocks.storeFor(sessionId).getSnapshot() === block) blocks.set(sessionId, undefined)
+        } catch { /* fail-soft: the session may already be gone */ }
+      }
+      composerHolds.add(release)
+      return release
+    } catch {
+      return () => {}
+    }
+  }
   const injected = (): SyncSectionInjected => ({
     controller,
     t,
@@ -128,6 +172,9 @@ export function apply(ctx: ClientContext): void {
     // The collection rows open the same records dialog the sidebar row menu
     // raises; both answer the one request store declared above.
     requestRecords: (sessionId, displayTitle) => { recordsRequest.set({ sessionId, displayTitle }) },
+    requestAction: (sessionId, displayTitle, action, synced) => {
+      actionRequest.set({ sessionId, displayTitle, action, synced })
+    },
   })
 
   // The sidebar footer status dot shares the page controller and refreshes
@@ -142,12 +189,17 @@ export function apply(ctx: ClientContext): void {
     controller,
     t,
     hooks: { snapshot: snapshotSource },
+    requestConflict: (sessionId, displayTitle) => { conflictRequest.set({ sessionId, displayTitle }) },
+    requestImages: () => { void controller.openImages() },
   })
 
   const menuInjected = (): SessionSyncMenuItemInjected => ({
     hooks: { menu: menuSource },
     selectSession: (sessionId) => { void controller.selectSession(sessionId) },
     requestRecords: (sessionId, displayTitle) => { recordsRequest.set({ sessionId, displayTitle }) },
+    requestAction: (sessionId, displayTitle, action, synced) => {
+      actionRequest.set({ sessionId, displayTitle, action, synced })
+    },
     t,
   })
 
@@ -155,6 +207,27 @@ export function apply(ctx: ClientContext): void {
     controller,
     hooks: { request: recordsRequest },
     settleRequest: () => { recordsRequest.set(null) },
+    t,
+  })
+
+  const conflictInjected = (): SessionSyncConflictDialogInjected => ({
+    controller,
+    hooks: { request: conflictRequest },
+    settleRequest: () => { conflictRequest.set(null) },
+    holdComposer,
+    t,
+  })
+
+  const attachmentInjected = (): SessionSyncAttachmentDialogInjected => ({
+    controller,
+    t,
+    hooks: { snapshot: snapshotSource },
+  })
+
+  const actionInjected = (): SessionSyncActionDialogInjected => ({
+    controller,
+    hooks: { request: actionRequest },
+    settleRequest: () => { actionRequest.set(null) },
     t,
   })
 
@@ -188,6 +261,10 @@ export function apply(ctx: ClientContext): void {
     ]
     return () => { for (const dispose of disposers) dispose() }
   }, 'session-sync: pushed invalidations')
+
+  ctx.effect(() => () => {
+    for (const release of [...composerHolds]) release()
+  }, 'session-sync: composer blocks')
 
   ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section',
@@ -227,4 +304,22 @@ export function apply(ctx: ClientContext): void {
     order: 0,
     inject: dialogInjected,
   }, SessionSyncDialog))
+  ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+    name: 'shell.overlay',
+    id: 'moss-session-sync.conflict-dialog',
+    order: 1,
+    inject: conflictInjected,
+  }, SessionSyncConflictDialog))
+  ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+    name: 'shell.overlay',
+    id: 'moss-session-sync.attachment-dialog',
+    order: 2,
+    inject: attachmentInjected,
+  }, SessionSyncAttachmentDialog))
+  ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+    name: 'shell.overlay',
+    id: 'moss-session-sync.action-dialog',
+    order: 3,
+    inject: actionInjected,
+  }, SessionSyncActionDialog))
 }

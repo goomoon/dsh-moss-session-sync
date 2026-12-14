@@ -45,6 +45,8 @@ export interface SyncSectionInjected {
   hooks: { snapshot: HostObservable<SyncSectionState> }
   /** Raise the per-session sync records dialog the collection rows open. */
   requestRecords: (sessionId: string, displayTitle: string) => void
+  /** Raise the remove-sync/delete-session confirmation dialog. */
+  requestAction: (sessionId: string, displayTitle: string, action: 'remove-sync' | 'delete-session', synced: boolean) => void
   /** Section copy. */
   t: (key: keyof typeof en, params?: Record<string, unknown>) => string
 }
@@ -86,7 +88,9 @@ function runSummary(
   counters: {
     imported?: number
     pushed?: number
-    archived?: number
+    tombstones?: number
+    localDeleted?: number
+    localDeletePending?: number
     deleted?: number
     deletedUnselected?: number
     adopted?: number
@@ -99,7 +103,11 @@ function runSummary(
   const parts: string[] = []
   if ((counters.imported ?? 0) > 0) parts.push(t('imported', { count: counters.imported }))
   if ((counters.pushed ?? 0) > 0) parts.push(t('pushed', { count: counters.pushed }))
-  if ((counters.archived ?? 0) > 0) parts.push(t('archived', { count: counters.archived }))
+  if ((counters.tombstones ?? 0) > 0) parts.push(t('tombstones', { count: counters.tombstones }))
+  if ((counters.localDeleted ?? 0) > 0) parts.push(t('localDeleted', { count: counters.localDeleted }))
+  if ((counters.localDeletePending ?? 0) > 0) {
+    parts.push(t('localDeletePending', { count: counters.localDeletePending }))
+  }
   if ((counters.deleted ?? 0) > 0) parts.push(t('deleted', { count: counters.deleted }))
   if ((counters.deletedUnselected ?? 0) > 0) {
     parts.push(t('deletedUnselected', { count: counters.deletedUnselected }))
@@ -135,11 +143,13 @@ export function SyncSection({
   controller,
   useSnapshot,
   requestRecords,
+  requestAction,
   t,
 }: SyncSectionProps) {
   // The outlet can render before the slot's inject face lands; a partial
   // mount paints nothing (the sibling settings sections share this posture).
-  if (controller === undefined || useSnapshot === undefined || requestRecords === undefined || t === undefined) {
+  if (controller === undefined || useSnapshot === undefined || requestRecords === undefined
+    || requestAction === undefined || t === undefined) {
     return null
   }
   // Narrowed aliases: TS does not carry the guard's narrowing into nested
@@ -150,7 +160,6 @@ export function SyncSection({
   const [draft, setDraft] = useState<SyncSettingsDraft | undefined>(undefined)
   const [writeError, setWriteError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
-  const [closingSession, setClosingSession] = useState<string | null>(null)
   // Validation stays quiet until the first Save attempt: a brand-new page with
   // an empty remote is not an error the user made.
   const [validated, setValidated] = useState(false)
@@ -191,7 +200,8 @@ export function SyncSection({
   // The manual actions read the *saved* section, not the draft: an unsaved
   // switch or repository cannot sync anything yet, and a saved configuration
   // must not lose its buttons merely because the user is mid-edit.
-  const configured = saved !== undefined && saved.enabled && saved.remote.trim().length > 0
+  // Manual sync only needs a remote; the enabled switch arms automatic sync.
+  const configured = saved !== undefined && saved.remote.trim().length > 0
   const cleanupOn = settingsDraft.cleanup.enabled
   const selection = state.selection
   const sync = state.sync
@@ -239,13 +249,6 @@ export function SyncSection({
 
   async function runCleanup(): Promise<void> {
     await sectionController.cleanupNow()
-  }
-
-  /** Close sync for one session, holding that row's menu until it settles. */
-  async function closeSync(id: string): Promise<void> {
-    setClosingSession(id)
-    await sectionController.closeSession(id)
-    setClosingSession(null)
   }
 
   return (
@@ -347,8 +350,9 @@ export function SyncSection({
           : (
             <SyncSelectionTree
               selection={selection}
-              closing={closingSession}
-              onCloseSync={(id) => { void closeSync(id) }}
+              closing={null}
+              onRemoveSync={(id, title) => { requestAction(id, title, 'remove-sync', true) }}
+              onDeleteSession={(id, title) => { requestAction(id, title, 'delete-session', true) }}
               onOpenRecords={openRecords}
               t={t}
             />

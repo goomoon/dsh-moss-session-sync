@@ -7,6 +7,8 @@
  * - `GET    /moss-session-sync/selection`         — the selection tree (workspaces → sessions)
  * - `POST   /moss-session-sync/sessions/<id>`     — select a session for synchronization
  * - `DELETE /moss-session-sync/sessions/<id>`     — close sync for a session
+ * - `POST   /moss-session-sync/sessions/<id>/remove-sync` — remove a selected session from sync
+ * - `POST   /moss-session-sync/sessions/<id>/delete`      — delete a session (all devices when synced)
  * - `GET    /moss-session-sync/sessions/<id>/records` — that session's sync records (newest first)
  * - `POST   /moss-session-sync/sync-now`          — run one cycle, answer the fresh status view
  * - `POST   /moss-session-sync/cleanup-now`       — run one git-space cleanup, answer the fresh view
@@ -39,6 +41,8 @@ export const SYNC_NOW_PATH = '/moss-session-sync/sync-now';
 export const CLEANUP_NOW_PATH = '/moss-session-sync/cleanup-now';
 export const SETTINGS_PATH = '/moss-session-sync/settings';
 export const LOGS_PATH = '/moss-session-sync/logs';
+export const ATTACHMENTS_PENDING_PATH = '/moss-session-sync/attachments/pending';
+export const ATTACHMENTS_PREVIEW_PATH = '/moss-session-sync/attachments/preview';
 /**
  * Parse the pathname tail of one `/moss-session-sync/sessions/...` request.
  * @param pathname - the request's pathname.
@@ -54,6 +58,15 @@ export function parseSessionRoute(pathname) {
     }
     if (segments.length === 2 && segments[0] !== undefined && segments[0].length > 0 && segments[1] === 'records') {
         return { kind: 'records', id: decodeURIComponent(segments[0]) };
+    }
+    if (segments.length === 2 && segments[0] !== undefined && segments[0].length > 0 && segments[1] === 'conflict') {
+        return { kind: 'conflict', id: decodeURIComponent(segments[0]) };
+    }
+    if (segments.length === 2 && segments[0] !== undefined && segments[0].length > 0 && segments[1] === 'remove-sync') {
+        return { kind: 'remove-sync', id: decodeURIComponent(segments[0]) };
+    }
+    if (segments.length === 2 && segments[0] !== undefined && segments[0].length > 0 && segments[1] === 'delete') {
+        return { kind: 'delete', id: decodeURIComponent(segments[0]) };
     }
     return { kind: 'unknown' };
 }
@@ -156,6 +169,64 @@ export function registerSessionSyncRoutes(webServer, service) {
                     }
                     return;
                 }
+                if (route.kind === 'conflict') {
+                    if (req.method === 'GET') {
+                        try {
+                            sendJson(res, 200, await service.conflict(route.id));
+                        }
+                        catch (error) {
+                            sendJson(res, 400, { error: messageOf(error) });
+                        }
+                        return;
+                    }
+                    if (req.method !== 'POST') {
+                        sendJson(res, 405, { error: 'method not allowed' });
+                        return;
+                    }
+                    if (!sameOrigin(req)) {
+                        sendJson(res, 403, { error: 'cross-origin request refused' });
+                        return;
+                    }
+                    const body = await readJson(req);
+                    const record = typeof body === 'object' && body !== null ? body : undefined;
+                    if (record === undefined
+                        || (record.choice !== 'local' && record.choice !== 'cloud')
+                        || typeof record.localFingerprint !== 'string'
+                        || typeof record.remoteFingerprint !== 'string') {
+                        sendJson(res, 400, { error: 'request body must name a choice and both fingerprints' });
+                        return;
+                    }
+                    try {
+                        sendJson(res, 200, await service.resolveConflict(route.id, {
+                            choice: record.choice,
+                            localFingerprint: record.localFingerprint,
+                            remoteFingerprint: record.remoteFingerprint,
+                        }));
+                    }
+                    catch (error) {
+                        sendJson(res, 409, { error: messageOf(error) });
+                    }
+                    return;
+                }
+                if (route.kind === 'remove-sync' || route.kind === 'delete') {
+                    if (req.method !== 'POST') {
+                        sendJson(res, 405, { error: 'method not allowed' });
+                        return;
+                    }
+                    if (!sameOrigin(req)) {
+                        sendJson(res, 403, { error: 'cross-origin request refused' });
+                        return;
+                    }
+                    try {
+                        sendJson(res, 200, route.kind === 'remove-sync'
+                            ? await service.removeFromSync(route.id)
+                            : await service.deleteSession(route.id));
+                    }
+                    catch (error) {
+                        sendJson(res, 400, { error: messageOf(error) });
+                    }
+                    return;
+                }
                 if (req.method !== 'POST' && req.method !== 'DELETE') {
                     sendJson(res, 405, { error: 'method not allowed' });
                     return;
@@ -187,7 +258,24 @@ export function registerSessionSyncRoutes(webServer, service) {
                     return;
                 }
                 try {
-                    sendJson(res, 200, await service.syncNow());
+                    const body = await readJson(req);
+                    let decisions;
+                    if (body !== undefined) {
+                        const record = typeof body === 'object' && body !== null ? body : undefined;
+                        const images = record?.imageDecisions;
+                        if (images === undefined) {
+                            decisions = undefined;
+                        }
+                        else if (typeof images === 'object' && images !== null && !Array.isArray(images)
+                            && Object.values(images).every(value => value === 'original' || value === 'placeholder')) {
+                            decisions = images;
+                        }
+                        else {
+                            sendJson(res, 400, { error: 'imageDecisions must map image ids to original or placeholder' });
+                            return;
+                        }
+                    }
+                    sendJson(res, 200, await service.syncNow(decisions));
                 }
                 catch (error) {
                     sendJson(res, 500, { error: messageOf(error) });
@@ -241,6 +329,57 @@ export function registerSessionSyncRoutes(webServer, service) {
                 }
                 catch (error) {
                     sendJson(res, 400, { error: messageOf(error) });
+                }
+            },
+        }),
+        webServer.register({
+            kind: 'exact',
+            path: ATTACHMENTS_PENDING_PATH,
+            handler: async (req, res) => {
+                if (req.method !== 'GET') {
+                    sendJson(res, 405, { error: 'method not allowed' });
+                    return;
+                }
+                try {
+                    sendJson(res, 200, await service.pendingImages());
+                }
+                catch (error) {
+                    sendJson(res, 500, { error: messageOf(error) });
+                }
+            },
+        }),
+        webServer.register({
+            kind: 'prefix',
+            path: ATTACHMENTS_PREVIEW_PATH,
+            handler: async (req, res) => {
+                if (req.method !== 'GET') {
+                    sendJson(res, 405, { error: 'method not allowed' });
+                    return;
+                }
+                const url = new URL(req.url ?? '', 'http://localhost');
+                const tail = url.pathname.slice(ATTACHMENTS_PREVIEW_PATH.length + 1);
+                const imageId = tail.includes('/') ? '' : decodeURIComponent(tail);
+                const variant = url.searchParams.get('variant') ?? 'original';
+                if (!/^sha256:[0-9a-f]{64}$/i.test(imageId) || (variant !== 'original' && variant !== 'placeholder')) {
+                    sendJson(res, 400, { error: 'invalid attachment preview request' });
+                    return;
+                }
+                try {
+                    const image = await service.attachmentPreview(imageId, variant);
+                    if (image === undefined) {
+                        sendJson(res, 404, { error: 'attachment preview not available' });
+                        return;
+                    }
+                    const body = Buffer.from(image.bytes);
+                    res.writeHead(200, {
+                        'content-type': image.mediaType,
+                        'content-length': body.byteLength,
+                        'cache-control': 'no-store',
+                    });
+                    res.end(body);
+                }
+                catch (error) {
+                    sendJson(res, 500, { error: messageOf(error) });
                 }
             },
         }),

@@ -45,7 +45,8 @@ describe('FetchSyncApi routes', () => {
     expect(view.syncedCount).toBe(2)
     expect(view.pending).toEqual([{ key: 'ws-2', name: 'other', sessionIds: ['s9'], matches: 0 }])
     expect(view.lastRun).toEqual({
-      imported: 1, pushed: 0, archived: 0, deleted: 0, deletedUnselected: 4,
+      imported: 1, pushed: 0, tombstones: 0, localDeleted: 0, localDeletePending: 0,
+      deleted: 0, deletedUnselected: 4,
       adopted: 2, dropped: 3, conflicts: ['c'],
     })
   })
@@ -77,6 +78,18 @@ describe('FetchSyncApi routes', () => {
     expect(fetchMock.mock.calls[1]).toEqual(['/moss-session-sync/sessions/s%201%2F2', { method: 'DELETE' }])
   })
 
+  it('posts the remove-sync and delete-session action routes', async () => {
+    const answer = {
+      id: 's1', action: 'remove-sync', removed: true, deleted: false, localDeleted: false,
+      localDeletePending: false, pendingRemote: false, tombstoneWritten: false,
+    }
+    const fetchMock = stubFetch(ok(answer))
+    await api.removeFromSync('s1')
+    await api.deleteSession('s1')
+    expect(fetchMock.mock.calls[0]).toEqual(['/moss-session-sync/sessions/s1/remove-sync', { method: 'POST' }])
+    expect(fetchMock.mock.calls[1]).toEqual(['/moss-session-sync/sessions/s1/delete', { method: 'POST' }])
+  })
+
   it('reads one session\u2019s records and decodes them', async () => {
     const fetchMock = stubFetch(ok({
       records: [
@@ -100,6 +113,55 @@ describe('FetchSyncApi routes', () => {
 
     expect(fetchMock.mock.calls[0]).toEqual(['/moss-session-sync/sync-now', { method: 'POST' }])
     expect(fetchMock.mock.calls[1]).toEqual(['/moss-session-sync/cleanup-now', { method: 'POST' }])
+  })
+
+  it('sends image decisions with the manual sync and reads pending images', async () => {
+    const pendingView = {
+      sessions: [{
+        sessionId: 's1', title: 'demo', images: [{
+          attachmentId: 'sha256:a', name: 'photo.png', mediaType: 'image/png', bytes: 10, placeholderBytes: 20,
+          width: 1, height: 1, originalAvailable: true, sessionIds: ['s1'],
+        }],
+      }],
+    }
+    const fetchMock = stubFetch(ok(pendingView))
+    await expect(api.pendingImages()).resolves.toEqual(pendingView)
+    await api.syncNow({ 'sha256:a': 'placeholder' })
+
+    expect(fetchMock.mock.calls[0]![0]).toBe('/moss-session-sync/attachments/pending')
+    expect(fetchMock.mock.calls[1]).toEqual([
+      '/moss-session-sync/sync-now',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ imageDecisions: { 'sha256:a': 'placeholder' } }),
+      },
+    ])
+  })
+
+  it('reads and resolves one session conflict', async () => {
+    const view = {
+      id: 's1', key: 'key', title: 'demo', running: true,
+      localFingerprint: 'local-fp', remoteFingerprint: 'remote-fp',
+      local: { events: 2, latestTurn: { events: 2, imageCount: 0 } },
+      remote: { events: 3, latestTurn: { events: 2, imageCount: 0 } },
+      schemaVersion: 1,
+    }
+    const fetchMock = stubFetch(ok(view))
+    expect(await api.conflict('s 1/2')).toMatchObject({ running: true })
+    await api.resolveConflict('s 1/2', {
+      choice: 'cloud', localFingerprint: 'local-fp', remoteFingerprint: 'remote-fp',
+    })
+
+    expect(fetchMock.mock.calls[0]).toEqual(['/moss-session-sync/sessions/s%201%2F2/conflict', undefined])
+    expect(fetchMock.mock.calls[1]).toEqual([
+      '/moss-session-sync/sessions/s%201%2F2/conflict',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ choice: 'cloud', localFingerprint: 'local-fp', remoteFingerprint: 'remote-fp' }),
+      },
+    ])
   })
 
   it('reads the cycle log with its limit and reads/writes the settings view', async () => {

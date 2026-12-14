@@ -135,6 +135,15 @@
   justify-content: center;
 }
 
+/* The sidebar dot uses the same purple for a divergence needing a whole-version choice. */
+.conflictDot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #9333ea;
+}
+
 .sessionTitle {
   flex: 1;
   min-width: 0;

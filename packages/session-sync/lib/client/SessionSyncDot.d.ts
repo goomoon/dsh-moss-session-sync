@@ -5,9 +5,10 @@
  *
  * Colors: green = the last cycle exported this session; yellow = the turn is
  * closed and waiting for the next cycle; blue = a turn is running right now
- * (the log is open, so nothing can be exported yet); red = the last cycle
- * failed for this session. The dot disappears for sessions outside the sync
- * set — an unselected session is none of this plugin's business.
+ * (the log is open, so nothing can be exported yet); purple = local and cloud
+ * diverged and need a whole-version choice; red = the last cycle failed for
+ * this session. The dot disappears for sessions outside the sync set — an
+ * unselected session is none of this plugin's business.
  *
  * It never fetches on its own: the footer polls the status view and this
  * component renders off the same snapshot, so a sidebar with N rows still
@@ -27,6 +28,10 @@ export interface SessionSyncDotInjected {
     };
     /** Row copy. */
     t: (key: keyof typeof en, params?: Record<string, unknown>) => string;
+    /** Raise the conflict dialog for one selected session. */
+    requestConflict?: (sessionId: string, displayTitle: string) => void;
+    /** Open the image confirmation dialog. */
+    requestImages?: () => void;
 }
 /**
  * Props delivered by the slot outlet: the row's session id plus the inject
@@ -37,6 +42,7 @@ export type SessionSyncDotProps = Partial<PropsRuntime<'sidebar.session.row.lead
     sessionId?: string;
     session?: {
         id?: string;
+        title?: string;
     };
 };
 /**

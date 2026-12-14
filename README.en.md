@@ -37,15 +37,15 @@ A third-party session-sync plugin for [DeepSeek Harness](https://github.com/deep
 - **Pick up where you left off on another machine.** A session you picked on machine A shows up in machine B's same-named workspace through the git repository, history, title, and subagent grouping included.
 - **Sync only what you pick.** No pinning, no project mapping, no syncing the whole profile: whether a session crosses machines is decided solely by "Sync session / Session syncing" in the session row's `...` menu.
 - **Paths never travel.** The repository records only a workspace's stable key and display name; import resolves that name to the local path, and a machine path is never written into the repository.
-- **Nothing is silently lost.** Conflicts keep dual copies and are reported, logs with an open turn never leave the machine, and closing a sync, archiving, or cleanup never deletes the local session.
+- **Nothing is silently lost.** On a conflict the sidebar session row shows a conflict icon; clicking it opens the resolution dialog directly. The dialog compares the latest complete turn on this machine and in the cloud, and choosing one side adopts that whole version. Logs with an open turn never leave the machine. **Remove sync** keeps the local session, **archive** affects this machine only, and only an explicit **delete session** removes chat records.
 
 ## Three steps
 
 1. **Pick the session on machine A.** Sidebar session row `...` → "Sync session"; the plugin runs one cycle right away and pushes the session to the git repository.
 2. **Let it land on machine B.** Machine B matches the workspace by **name** and imports on its next cycle. With no same-named workspace, the session waits in the settings page's "No matching workspace" group — create one with that exact title locally and it lands on the next cycle.
-3. **Watch it whenever you like.** The "Sync status" card shows the last cycle and its result; session row `...` → "Session syncing" shows which machine pushed or pulled it and when, and closes the sync right there.
+3. **Watch it whenever you like.** The "Sync status" card shows the last cycle and its result; session row `...` → "Session syncing" shows which machine pushed or pulled it and when, and lets you remove the sync right there; any local session can be deleted from the session row menu.
 
-> Prerequisites: both machines install this plugin, point at the same git repository, and have "Enable automatic sync" turned on in the settings page.
+> Prerequisites: both machines install this plugin and point at the same git repository. Automatic sync can be enabled in the settings page; as long as a git remote is filled in, you can also trigger a manual sync at any time from the refresh icon in the workspace title row.
 
 ## Screenshots
 
@@ -53,7 +53,7 @@ A third-party session-sync plugin for [DeepSeek Harness](https://github.com/deep
 
 ![The sidebar session row's "..." menu](https://raw.githubusercontent.com/goomoon/dsh-moss-session-sync/main/docs/images/session-row-menu.png)
 
-*An unsynced session reads "Sync session"; a synced one reads "Session syncing". Either opens the sync records and "Close sync".*
+*An unsynced session reads "Sync session"; a synced one reads "Session syncing". Either opens the sync records, where you can remove the sync right there.*
 
 ### Settings: waiting for a matching workspace, git cleanup, and sync status
 
@@ -69,7 +69,7 @@ A third-party session-sync plugin for [DeepSeek Harness](https://github.com/deep
 
 ### Only the sessions you pick
 
-- **One click starts the sync.** Pick "Sync session" from the sidebar session row's `...` menu and that session joins the **cross-machine shared sync set**; open the menu again and it reads "Session syncing" — click that to pop the sync log (which machine, when, push or pull, how many events), and the dialog can close the sync right there. No pinning first, and no "project mappings" configuration of any kind.
+- **One click starts the sync.** Pick "Sync session" from the sidebar session row's `...` menu and that session joins the **cross-machine shared sync set**; open the menu again and it reads "Session syncing" — click that to pop the sync log (which machine, when, push or pull, how many events), and the dialog can remove the sync right there. No pinning first, and no "project mappings" configuration of any kind.
 - **The set is one global source of truth.** `sync.json` at the repository root is a whole-set snapshot (not a union), and every machine mirrors it into its own selection; closing the sync on any machine propagates to all of them. To keep "who changed what" from fighting itself, each machine keeps an anchor (`state.json`) under the harness home: when its own selection changed it publishes, and when it did not it adopts the repository's.
 - **A machine that never synced only adopts, never deletes.** A machine that has not yet run a cycle (no anchor) does not read the repository's selection as "close the sync", so it cannot wipe repo artifacts by mistake. The same guard covers every later cycle that cannot publish: the anchor records only the selection that actually landed, and only after the push succeeded, so a selection this machine never held is never read as "you closed it", and a publication the remote did not accept is retried instead of being read as a removal.
 
@@ -81,15 +81,17 @@ A third-party session-sync plugin for [DeepSeek Harness](https://github.com/deep
 
 ### Data is never lost
 
-- **Conflict policy: prefix merge plus dual copies.** Session logs are append-only event streams: when one log is a strict prefix of the other, the longer wins; on a true divergence the remote tail is preserved verbatim at `conflicts/<key>/<session-id>-<host>.jsonl` and reported — data is never silently dropped. A divergent export never overwrites the repo artifact.
+- **Conflict policy: prefix merge plus one-click whole-version choice.** Session logs are append-only event streams: when one log is a strict prefix of the other, the longer wins. On a true divergence nothing is silently dropped: a conflict icon appears on the session row and clicking it opens the resolution dialog directly. The dialog shows each side's latest complete turn (time, user content, assistant reply, image count) and asks you to keep either the local or the cloud version as a whole. The choice is written to both this device and the cloud, the session's conflict copies are cleaned up, and the result is pushed. A differing `session/end-seed` timestamp alone no longer counts as a conflict. **If the session is running, clicking the conflict only explains that it must wait until the current turn ends.** When the session is idle, opening the conflict dialog temporarily disables its input box and send button (typing is blocked) and restores them after the dialog closes or the conflict is resolved. Choosing the cloud version to replace this device's log still requires closing that session page first.
 - **Mid-turn logs never cross the wire.** A log that does not end with `turn/end` is either running live on its owning machine right now or crashed and awaiting the harness's interrupted-turn repair. Exporting it would publish a truncated snapshot: once imported, the harness patches in its synthetic repair tail, and that copy forks permanently from the real continuation back home. Exports therefore skip logs with an open turn (the closed log ships on a later cycle), and imports skip artifacts with an open turn.
-- **A local session is never deleted, under any circumstance.** Closing the sync, archiving, cleanup — all of them only touch the repository's artifacts and shared marks, and the local copy is kept intact.
+- **Remove sync keeps local records.** A session in the sync set can be removed from sync: it leaves this machine's and the shared sync set, the current cloud copy, sync records, conflict copies, and attachments used only by it are cleaned up, but local chat records are kept, and the session can be added back to sync manually later.
+- **Delete session is a standard action.** Any local session can be deleted: its local chat records are removed with a permanent deletion marker, and that marker propagates to other devices so they delete their copy of the same session; a synced session is also removed from the shared set. Open or running sessions are refused with a close-first notice, and other devices defer the deletion automatically and retry. Deletion markers are kept indefinitely, so the same session cannot be imported again. Only the current cloud copy is cleaned up; copies in historical Git commits are released with "Clean git space".
+- **Archiving is local only.** Archiving or unarchiving in DeepSeek Harness only changes this machine's session list; it does not change the sync set, notify other devices, or delete the cloud copy.
 
 ### The repository and git space
 
 - **The repository is only a transport medium.** Every cycle runs fetch → hard reset → import → export → commit → push, so git merge conflicts cannot arise. Remote-touching commands (`ls-remote`, `fetch`, `push`) retry with exponential backoff (3 attempts by default), so one transient SSH corruption no longer blanks a whole cycle.
-- **Archive marks travel, archived content retires from git.** A session archived on one machine is hidden from every machine's session list by the mark in `workspaces/<key>/archived.json`, and its repo `session-<id>.jsonl` is deleted on the next sync — archived sessions stop consuming git space. The repo mark is a grow-only union and can never conflict.
-- **Periodic git-space cleanup.** Git never forgets deleted files: archive deletion only changes HEAD, while every historical version stays in the object store forever. The cleanup rewrites the shared history down to the newest N commits (default 200) on a period (in hours) and force-pushes (`--force-with-lease`); the truncated commits leave the repository together with their blobs. The kept commits replay so the newest tree is preserved exactly — every current file is still there — and other machines re-sync from the rewritten history on their next cycle.
+- **Remove sync and delete session clean only the current HEAD.** Both clean the session's current repository artifact and exclusive data, but never rewrite Git history automatically. Legacy `workspaces/<key>/archived.json` files are ignored by new versions and never trigger artifact deletion.
+- **Periodic git-space cleanup.** Git never forgets deleted files: removing a sync or deleting a session only changes HEAD, while every historical version stays in the object store forever. The cleanup rewrites the shared history down to the newest N commits (default 200) on a period (in hours) and force-pushes (`--force-with-lease`); the truncated commits leave the repository together with their blobs. The kept commits replay so the newest tree is preserved exactly — every current file is still there — and other machines re-sync from the rewritten history on their next cycle.
 
 ### What using it feels like
 
@@ -97,7 +99,8 @@ A third-party session-sync plugin for [DeepSeek Harness](https://github.com/deep
 - **The first chat after a machine switch gets one notice.** Whenever an import brings a session new events from another machine, the plugin arms a one-shot mark for it (persisted under the harness home, so a restart keeps it). On that session's first user message — detected through the harness's `agent/pre-step` seam — a plugin `notice` message folds into the context right after the user message, telling the model that this session's history was synced from another machine, that historical paths may not match the current machine, and that the current working directory is authoritative from here on. The mark is consumed on injection. Subagent sessions are excluded.
 - **Sync logs keep a 3-day window.** Every cycle appends start/success/failure records (counters, conflict copies, errors, duration) to `session-sync/logs/sync-YYYY-MM-DD.jsonl` under the harness home, and reads and writes prune log files outside the 3-day window; the settings page shows the recent records in a collapsible panel. In addition, **each session** has its own sync records (`workspaces/<key>/session-<id>.records.json`, newest 20) — the source of the "machine + time" in the session-row dialog — and they travel with the repository, so you can see when another machine pulled it.
 - **A localized name and icon in the plugin inventory.** `icon.png` (two speech bubbles with counter-arrows) and `locale/en.json` / `locale/zh.json` (each carrying `meta.title` / `meta.description`) ship through the `./icon` and `./locale/*.json` exports, so the harness Plugin Manager, bundle details, and Settings plugin inventory show the "Session Sync / 会话同步" title, description, and icon **without activating the plugin**.
-- **Web surface included.** The settings page is four cards: **Sync settings** (master switch, SSH remote, branch beside the cadence), **Synced sessions**, **Git space cleanup**, and **Sync status** (Sync now and the cycle log). Every action lives with its own subject: Clean now in the cleanup card's header, Sync now in the status card's header. The collection tree uses the sidebar session tree's own anatomy — workspace rows (folder glyph, yielding to the expand arrow on hover, foldable) and 32px session rows (a status dot: red for a conflict, grey for not-held; a trailing relative last-sync time that the row's "..." menu replaces on hover — View sync records / Close sync). Sessions the repository holds while this machine has no same-named workspace stay inside the tree as **a warned group** instead of a separate list: its header names the situation and its waiting count, and one line under it states the remedy. The configuration area is still **draft-and-save**: a save bar rises from the bottom while the draft differs, edits are written only when you press Save, Reset drops them, validation (required, non-blank branch) is named beside the field, and a refused write reports in that same bar. Plus the sidebar sync status dot, the session-row menu item, and the sync-log dialog.
+- **Web surface included.** The settings page is four cards: **Sync settings** (automatic-sync switch, SSH remote, branch beside the cadence), **Synced sessions**, **Git space cleanup**, and **Sync status** (Sync now and the cycle log). Every action lives with its own subject: Clean now in the cleanup card's header, Sync now in the status card's header. **Two persistent icon buttons sit at the right end of each workspace title row**: a refresh icon for "Sync now" and a pause/play icon for "Pause automatic sync" / "Resume automatic sync". They never collapse and need no trip to the settings page; they step aside while the sidebar search box is expanded. The settings-page automatic-sync switch only controls scheduled syncing: with it off, the remote still allows manual sync, and pausing automatic sync does not erase the git remote — press Resume to turn it back on. The collection tree uses the sidebar session tree's own anatomy — workspace rows (folder glyph, yielding to the expand arrow on hover, foldable) and 32px session rows (status marks: a conflict icon, grey for not-held; a trailing relative last-sync time that the row's "..." menu replaces on hover — View sync records / Remove sync / Delete session). Sessions the repository holds while this machine has no same-named workspace stay inside the tree as **a warned group** instead of a separate list: its header names the situation and its waiting count, and one line under it states the remedy. The configuration area is still **draft-and-save**: a save bar rises from the bottom while the draft differs, edits are written only when you press Save, Reset drops them, validation (required, non-blank branch) is named beside the field, and a refused write reports in that same bar. Plus the sidebar sync status dot, the conflict dialog, the attachment-confirmation dialog, the remove-sync/delete-session confirmation dialog, the session-row menu item, and the sync-log dialog.
+- **Image attachments are confirmed before sync.** A session that carries images without a recorded transfer choice is not pushed yet; its sidebar row shows an orange "Images need confirmation" state. Clicking that state or Sync now opens the confirmation dialog. The left side lists the sessions that need a decision; on the right each image is one row showing a real thumbnail, byte size and dimensions for the original and the placeholder side by side. Each image has a radio choice: "Send original" or "Placeholder only". The toolbar can choose all originals, all placeholders or clear the current session, and choices survive switching between sessions. The bottom "Sync with selections" stays disabled until every image has a choice; nothing is pushed for that session without a choice and nothing is silently defaulted. The placeholder (a small PNG recording the original dimensions and hash) is stored in the repo. The original stays on this device; other machines receive the placeholder. Automatic/scheduled sync has no dialog: sessions waiting for an image decision are skipped and marked "Images need confirmation", while other sessions sync normally. The same original shared by several sessions is confirmed once; an original already present in the repo is not asked about again.
 
 ## Why this plugin needs no harness core patches
 
@@ -108,8 +111,14 @@ The harness RPC table (`apiproxy`) is a static, compiler-locked registry — a t
 | `/moss-session-sync/status` | GET | Read-only sync status view |
 | `/moss-session-sync/selection` | GET | Session-set tree (workspace → session) + waiting-for-a-match |
 | `/moss-session-sync/sessions/<id>` | POST | Add the session to the sync set |
-| `/moss-session-sync/sessions/<id>` | DELETE | Close the sync for that session |
+| `/moss-session-sync/sessions/<id>` | DELETE | Close the sync for that session (legacy endpoint; use remove-sync below) |
+| `/moss-session-sync/sessions/<id>/remove-sync` | POST | Remove a selected session from sync, keeping local records and cleaning the current repo copy |
+| `/moss-session-sync/sessions/<id>/delete` | POST | Delete any local session; synced sessions get a permanent tombstone that propagates to other devices |
 | `/moss-session-sync/sessions/<id>/records` | GET | That session's sync records (machine + time, newest first) |
+| `/moss-session-sync/sessions/<id>/conflict` | GET | Conflict detail for the session: each side's latest complete turn and whole-version fingerprint |
+| `/moss-session-sync/sessions/<id>/conflict` | POST | Resolve the session conflict; `choice` is `local` or `cloud` and both fingerprints are required |
+| `/moss-session-sync/attachments/pending` | GET | Images awaiting confirmation before a manual sync |
+| `/moss-session-sync/attachments/preview/<id>?variant=original\|placeholder` | GET | Original or placeholder preview for a pending image (only images from the latest pending list are readable) |
 | `/moss-session-sync/sync-now` | POST | Run one sync cycle, answer the fresh state |
 | `/moss-session-sync/cleanup-now` | POST | Run one git-space cleanup, answer the fresh state |
 | `/moss-session-sync/settings` | GET | Settings view (`writable` + section) |
@@ -125,7 +134,9 @@ The UI itself also rides entirely on the harness's open slots — nothing needs 
 | `settings.section` | `sync` | Sync settings page (four cards, pinned save bar, collection tree) |
 | `sidebar.footer.action` | `session-sync-status` | Sidebar status dot |
 | `sidebar.workspaces.session.menu.item` | `session-sync.toggle` | Session row `...` menu item (order 500) |
-| `shell.overlay` | `session-sync.dialog` | Sync-log dialog |
+| `shell.overlay` | `moss-session-sync.dialog` | Sync-log dialog |
+| `shell.overlay` | `moss-session-sync.conflict-dialog` | Conflict dialog (local/cloud comparison and whole-version choice) |
+| `shell.overlay` | `moss-session-sync.attachment-dialog` | Image attachment confirmation dialog (original/placeholder) |
 
 ## Repository layout
 
@@ -133,7 +144,7 @@ The UI itself also rides entirely on the harness's open slots — nothing needs 
 packages/session-sync/  dsh-moss-session-sync (host half + browser half, one package)
 ```
 
-The host package holds the sync engine (`engine.ts`, `format.ts`, `git.ts`, `settings.ts`), the selection-tree projection (`selection.ts`), the service (`index.ts`), and the HTTP surface (`api.ts`, `routes.ts`). The browser package holds the settings page, the session tree, the session-row menu item, the sync-log dialog, the status footer, the page controller, and the fetch client.
+The host package holds the sync engine (`engine.ts`, `format.ts`, `git.ts`, `settings.ts`, `attachments.ts`, `conflict.ts`), the selection-tree projection (`selection.ts`), the service (`index.ts`), and the HTTP surface (`api.ts`, `routes.ts`). The browser package holds the settings page, the session tree, the session-row menu item, the conflict dialog, the attachment-confirmation dialog, the sync-log dialog, the status footer, the page controller, and the fetch client.
 
 Repository format (v2):
 
@@ -142,8 +153,11 @@ sync.json                                    Cross-machine sync set (whole-snaps
 workspaces/<key>/manifest.json               { version, key, name, updatedAt }   ← name is the source of truth for matching
 workspaces/<key>/session-<id>.jsonl          Session artifact
 workspaces/<key>/session-<id>.records.json   That session's sync records (machine + time, newest 20)
-workspaces/<key>/archived.json               Archive marks (grow-only union)
+workspaces/<key>/archived.json               Legacy archive marks (ignored by new versions, not migrated)
+deletions.json                               { version, deleted: [{ id, deletedAt }] }   Permanent deletion markers
 conflicts/<key>/<session-id>-<host>.jsonl     Conflict copies
+attachments/objects/<sha prefix>/<sha>       Original image objects the user chose to sync
+attachments/decisions.json                   Shared original/placeholder choices, keyed by original content hash
 ```
 
 Every `sync.json` entry carries `id`, `key`, `workspaceName`, `title`, `addedAt`, `addedBy`. The `title` is not redundant: the artifact header has no title (only id, createdAt, parentSession, isSeeded, origin, delegationDepth, agentPreset), while the set includes sessions this machine has not imported yet — without it, the settings page could not draw the full list.
@@ -153,6 +167,7 @@ Machine-local state (`session-sync/` under the harness home):
 ```text
 selection.json   { sessionIds }        This machine's current sync set
 state.json       { firstSeen, syncedIds, ownedIds, workspaceKeys }   Edit-detection anchor + workspace→key memory
+pending-deletions.json   { version, deleted }   Local deletion markers not yet pushed to the remote
 repo/            git worktree
 logs/            cycle logs
 ```
@@ -251,13 +266,13 @@ Configuration is the Cordis Config of the `session-sync` profile row: every user
 | Field | Meaning |
 |---|---|
 | `startupSyncDelayMs` | Delay between startup and the first automatic cycle, in milliseconds (default 3000). A deployment choice: it has no settings-page row. |
-| `enabled` | Master switch; `remote` is required while enabled. While off, the session-row menu item is not rendered. |
+| `enabled` | Automatic-sync switch; `remote` is required while enabled. While off, scheduled cycles stop, but a configured `remote` still allows manual sync and the session-row menu item stays available. |
 | `remote` | Git remote URL (SSH). Credentials come from `~/.ssh`. |
 | `branch` | Branch to synchronize; default `main`. |
 | `intervalMinutes` | Automatic sync cadence in minutes (minimum 1, default 5). |
 | `cleanup` | `{ enabled, periodHours, keepCommits }`: the periodic git-space cleanup switch, the period between cleanups (hours, minimum 1, default 24), and the number of newest commits to keep (minimum 1, default 200). |
 
-**The sync set is not a configuration field** — it is data: the settings page displays it read-only, and the only write entry points are the session row menu (plus "Close sync" in the "..." menu of a settings-page collection row).
+**The sync set is not a configuration field** — it is data: the settings page displays it read-only, and the only write entry points are the session row menu (plus "Remove sync / Delete session" in the "..." menu of a settings-page collection row).
 
 Timing: one automatic cycle `startupSyncDelayMs` after startup, then every `intervalMinutes`. **Clicking "Sync session" fires a cycle immediately** (single-flight guard), so this machine is instant, while when the other side sees it depends on that side's `intervalMinutes`. Cleanup checks for expiry once after each successful cycle, plus the settings page's Clean now button.
 
@@ -304,10 +319,12 @@ Real-slot-core behavior is covered by the harness-side integration.
   ```
 
   The host half and the sync engine may be perfectly healthy at this moment, so a clean `--dump-config` does **not** prove the browser half loaded — the only reliable evidence is a browser console with no errors and a "Session Sync" entry in the settings page.
-- **There is no "Sync session" in the session row menu.** Three cases: the master switch is off or no remote is set; the session does not belong to any workspace; this machine does not hold the session. The settings page's session tree still shows the set itself.
+- **There is no "Sync session" in the session row menu.** Three cases: no remote is set; the session does not belong to any workspace; this machine does not hold the session. The settings page's session tree still shows the set itself.
 - **A session is not visible on another machine.** Look at "Workspaces waiting for a match" on the settings page first: most likely that machine has no workspace with the same name. Create a same-named workspace there.
 - **A sync cycle reports an SSH error.** The plugin uses `StrictHostKeyChecking=accept-new`, so a first connection to a new host still needs a working key (try `ssh -T git@<host>` first). Transient corruption is absorbed by the backoff retries; for persistent failures read the sync-log panel on the settings page.
-- **A session archived on one machine is still visible on another.** Archive marks are a grow-only union and need one successful cycle to travel. Confirm both machines completed at least one cycle.
+- **A session archived on one machine is still visible on another.** This is expected: archiving is back to the DSH-default local-only behavior, does not propagate, and leaves the cloud copy untouched.
+- **Can I still open a session's chat after removing its sync?** Yes. Removing the sync only leaves the sync set and cleans the current cloud copy; use "Delete session" to remove the local records.
+- **Deleting a session says it is running or open.** Close that session page or wait for the current turn to finish, then delete it; other devices keep the deletion marker and retry automatically.
 
 ## Known limitations
 
@@ -317,8 +334,9 @@ Real-slot-core behavior is covered by the harness-side integration.
 - **Renaming a workspace is not adapted to.** If either side is renamed the names no longer match and those sessions go to waiting for a match; the repo-side key does not change and no artifact is moved.
 - **Several local workspaces with the same name do not match automatically.** They stay in waiting for a match and you have to disambiguate yourself (the harness allows different paths to share one display title).
 - Projection pre-warm is fail-soft: when a warm-up fails, that row temporarily falls back to the workspace name and refreshes when the session is opened or a later import runs.
-- Conflict copies need manual attention; the page shows only their count and the most recent record.
-- The shared archive marks are a grow-only union: propagating an unarchive needs a tombstone record in each workspace's `archived.json` (plus a format version bump), which this release does not implement. Either way, archived content is unrecoverable from the repository: the session file is deleted as soon as the mark lands.
+- Conflict resolution is a whole-version choice, not per-event merging. A running conflict session only shows a wait notice; an idle one has its input temporarily disabled while the conflict dialog is open, restored on close or resolution. Replacing this device's copy with the cloud version still requires closing that session page first so a running event stream is never swapped.
+- Choosing "Placeholder only" keeps the original on this device while the cloud and other machines receive the placeholder; another machine that needs the original requires the originating machine to choose "Send original". A session with undecided images is not synced and stays in the "Images need confirmation" state.
+- Deletion uses long-lived permanent markers: older plugin versions may still show the old behavior; upgrade every device to the same version for complete cross-device deletion. A deletion marker cannot be undone, and the same session cannot be imported or added back to sync; the current cloud copy is cleaned, while copies in historical Git commits require "Clean git space" to be released.
 - Cleanup is a history rewrite: local and remote history commits are dropped (the newest tree is preserved). When several machines clean up at nearly the same time, `--force-with-lease` makes the later force-push fail and retry on the next cycle, so someone else's newer commit is never silently clobbered.
 - One session's sync records are capped at 20 (newest kept by time); once the cap is exceeded the oldest records are no longer shown.
 - If the harness upstream ever merges session sync into the core RPC surface, an RPC-native variant could replace it without changing the engine.

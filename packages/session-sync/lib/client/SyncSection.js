@@ -57,8 +57,13 @@ function runSummary(counters, t) {
         parts.push(t('imported', { count: counters.imported }));
     if ((counters.pushed ?? 0) > 0)
         parts.push(t('pushed', { count: counters.pushed }));
-    if ((counters.archived ?? 0) > 0)
-        parts.push(t('archived', { count: counters.archived }));
+    if ((counters.tombstones ?? 0) > 0)
+        parts.push(t('tombstones', { count: counters.tombstones }));
+    if ((counters.localDeleted ?? 0) > 0)
+        parts.push(t('localDeleted', { count: counters.localDeleted }));
+    if ((counters.localDeletePending ?? 0) > 0) {
+        parts.push(t('localDeletePending', { count: counters.localDeletePending }));
+    }
     if ((counters.deleted ?? 0) > 0)
         parts.push(t('deleted', { count: counters.deleted }));
     if ((counters.deletedUnselected ?? 0) > 0) {
@@ -91,10 +96,11 @@ function logEntryText(entry, t) {
  * @param props - composed slot props (runtime share + injected face).
  * @returns the section element tree.
  */
-export function SyncSection({ controller, useSnapshot, requestRecords, t, }) {
+export function SyncSection({ controller, useSnapshot, requestRecords, requestAction, t, }) {
     // The outlet can render before the slot's inject face lands; a partial
     // mount paints nothing (the sibling settings sections share this posture).
-    if (controller === undefined || useSnapshot === undefined || requestRecords === undefined || t === undefined) {
+    if (controller === undefined || useSnapshot === undefined || requestRecords === undefined
+        || requestAction === undefined || t === undefined) {
         return null;
     }
     // Narrowed aliases: TS does not carry the guard's narrowing into nested
@@ -105,7 +111,6 @@ export function SyncSection({ controller, useSnapshot, requestRecords, t, }) {
     const [draft, setDraft] = useState(undefined);
     const [writeError, setWriteError] = useState(null);
     const [saving, setSaving] = useState(false);
-    const [closingSession, setClosingSession] = useState(null);
     // Validation stays quiet until the first Save attempt: a brand-new page with
     // an empty remote is not an error the user made.
     const [validated, setValidated] = useState(false);
@@ -138,7 +143,8 @@ export function SyncSection({ controller, useSnapshot, requestRecords, t, }) {
     // The manual actions read the *saved* section, not the draft: an unsaved
     // switch or repository cannot sync anything yet, and a saved configuration
     // must not lose its buttons merely because the user is mid-edit.
-    const configured = saved !== undefined && saved.enabled && saved.remote.trim().length > 0;
+    // Manual sync only needs a remote; the enabled switch arms automatic sync.
+    const configured = saved !== undefined && saved.remote.trim().length > 0;
     const cleanupOn = settingsDraft.cleanup.enabled;
     const selection = state.selection;
     const sync = state.sync;
@@ -185,15 +191,9 @@ export function SyncSection({ controller, useSnapshot, requestRecords, t, }) {
     async function runCleanup() {
         await sectionController.cleanupNow();
     }
-    /** Close sync for one session, holding that row's menu until it settles. */
-    async function closeSync(id) {
-        setClosingSession(id);
-        await sectionController.closeSession(id);
-        setClosingSession(null);
-    }
     return (_jsxs("div", { className: css.section, children: [_jsx("h2", { className: css.title, children: t('title') }), _jsx("p", { className: css.intro, children: t('intro') }), readOnly && _jsx("p", { className: css.hint, children: t('readOnly') }), _jsxs("section", { className: css.card, "aria-labelledby": `${headingId}-basic`, children: [_jsx("h3", { className: css.cardTitle, id: `${headingId}-basic`, children: t('basicTitle') }), _jsxs("div", { className: css.row, children: [_jsxs("div", { className: css.rowText, children: [_jsx("div", { className: css.rowTitle, children: t('enabled') }), _jsx("p", { className: css.rowDesc, children: t('scopeHint') })] }), _jsx("div", { className: css.rowControl, children: _jsx(Switch, { checked: settingsDraft.enabled, label: t('enabled'), disabled: readOnly, onChange: setEnabled }) })] }), _jsxs("div", { className: css.field, children: [_jsx("label", { className: css.label, htmlFor: "sync-remote", children: t('remote') }), _jsx(Input, { id: "sync-remote", value: settingsDraft.remote, disabled: readOnly, placeholder: "git@example.com:team/repo.git", onChange: (event) => { setDraft({ ...settingsDraft, remote: event.target.value }); } }), _jsx("p", { className: css.hint, children: t('remoteHint') }), validated && issuesFor('remote').map(issue => (_jsx("p", { className: css.fieldError, children: issue.message }, issue.message)))] }), _jsxs("div", { className: css.fieldRow, children: [_jsxs("div", { className: css.field, children: [_jsx("label", { className: css.label, htmlFor: "sync-branch", children: t('branch') }), _jsx(Input, { id: "sync-branch", value: settingsDraft.branch, disabled: readOnly, onChange: (event) => { setDraft({ ...settingsDraft, branch: event.target.value }); } }), validated && issuesFor('branch').map(issue => (_jsx("p", { className: css.fieldError, children: issue.message }, issue.message)))] }), _jsxs("div", { className: css.field, children: [_jsx("label", { className: css.label, htmlFor: "sync-interval", children: t('interval') }), _jsx("select", { id: "sync-interval", className: css.select, value: settingsDraft.intervalMinutes, disabled: readOnly, onChange: (event) => { setDraft({ ...settingsDraft, intervalMinutes: Number(event.target.value) }); }, children: intervalOptions(settingsDraft.intervalMinutes).map(minutes => (_jsx("option", { value: minutes, children: t('intervalUnit', { minutes }) }, minutes))) }), validated && issuesFor('interval').map(issue => (_jsx("p", { className: css.fieldError, children: issue.message }, issue.message)))] })] })] }), _jsxs("section", { className: css.card, "aria-labelledby": `${headingId}-selection`, children: [_jsxs("div", { className: css.cardHead, children: [_jsx("h3", { className: css.cardTitle, id: `${headingId}-selection`, children: t('selectionTitle') }), selection !== undefined && selection.total > 0 && (_jsx("span", { className: css.cardMeta, children: t('selectionTotal', { count: selection.total, workspaces: selection.workspaces.length }) }))] }), state.selectionError !== null && (_jsx("p", { className: css.error, children: t('selectionFailed', { message: state.selectionError }) })), state.sessionError !== null && (_jsx("p", { className: css.error, children: t('sessionActionFailed', { message: state.sessionError }) })), selection === undefined
                         ? (state.selectionError === null && _jsx("p", { className: css.hint, children: t('selectionEmptyHint') }))
-                        : (_jsx(SyncSelectionTree, { selection: selection, closing: closingSession, onCloseSync: (id) => { void closeSync(id); }, onOpenRecords: openRecords, t: t }))] }), _jsxs("section", { className: css.card, "aria-labelledby": `${headingId}-cleanup`, children: [_jsxs("div", { className: css.cardHead, children: [_jsx("h3", { className: css.cardTitle, id: `${headingId}-cleanup`, children: t('cleanupTitle') }), _jsx(Button, { variant: "outline", size: "sm", disabled: readOnly || !configured || state.cleaning, onClick: () => { void runCleanup(); }, children: state.cleaning ? t('cleaning') : t('cleanupNow') })] }), _jsxs("div", { className: css.row, children: [_jsxs("div", { className: css.rowText, children: [_jsx("div", { className: css.rowTitle, children: t('cleanupEnabled') }), _jsx("p", { className: css.rowDesc, children: t('cleanupHint') })] }), _jsx("div", { className: css.rowControl, children: _jsx(Switch, { checked: cleanupOn, label: t('cleanupEnabled'), disabled: readOnly, onChange: setCleanupEnabled }) })] }), _jsxs("div", { className: css.row, "data-disabled": !cleanupOn || undefined, children: [_jsx("div", { className: css.rowText, children: _jsx("div", { className: css.rowTitle, children: t('cleanupPeriod') }) }), _jsx("div", { className: css.rowControl, children: _jsx("select", { id: "sync-cleanup-period", className: css.select, "aria-label": t('cleanupPeriod'), value: settingsDraft.cleanup.periodHours, disabled: readOnly || !cleanupOn, onChange: (event) => {
+                        : (_jsx(SyncSelectionTree, { selection: selection, closing: null, onRemoveSync: (id, title) => { requestAction(id, title, 'remove-sync', true); }, onDeleteSession: (id, title) => { requestAction(id, title, 'delete-session', true); }, onOpenRecords: openRecords, t: t }))] }), _jsxs("section", { className: css.card, "aria-labelledby": `${headingId}-cleanup`, children: [_jsxs("div", { className: css.cardHead, children: [_jsx("h3", { className: css.cardTitle, id: `${headingId}-cleanup`, children: t('cleanupTitle') }), _jsx(Button, { variant: "outline", size: "sm", disabled: readOnly || !configured || state.cleaning, onClick: () => { void runCleanup(); }, children: state.cleaning ? t('cleaning') : t('cleanupNow') })] }), _jsxs("div", { className: css.row, children: [_jsxs("div", { className: css.rowText, children: [_jsx("div", { className: css.rowTitle, children: t('cleanupEnabled') }), _jsx("p", { className: css.rowDesc, children: t('cleanupHint') })] }), _jsx("div", { className: css.rowControl, children: _jsx(Switch, { checked: cleanupOn, label: t('cleanupEnabled'), disabled: readOnly, onChange: setCleanupEnabled }) })] }), _jsxs("div", { className: css.row, "data-disabled": !cleanupOn || undefined, children: [_jsx("div", { className: css.rowText, children: _jsx("div", { className: css.rowTitle, children: t('cleanupPeriod') }) }), _jsx("div", { className: css.rowControl, children: _jsx("select", { id: "sync-cleanup-period", className: css.select, "aria-label": t('cleanupPeriod'), value: settingsDraft.cleanup.periodHours, disabled: readOnly || !cleanupOn, onChange: (event) => {
                                         setDraft({ ...settingsDraft, cleanup: { ...settingsDraft.cleanup, periodHours: Number(event.target.value) } });
                                     }, children: cleanupPeriodOptions(settingsDraft.cleanup.periodHours).map(hours => (_jsx("option", { value: hours, children: t('cleanupPeriodUnit', { hours }) }, hours))) }) })] }), _jsxs("div", { className: css.row, "data-disabled": !cleanupOn || undefined, children: [_jsxs("div", { className: css.rowText, children: [_jsx("div", { className: css.rowTitle, children: _jsx("label", { htmlFor: "sync-cleanup-keep", children: t('cleanupKeep') }) }), _jsx("p", { className: css.rowDesc, children: t('cleanupKeepHint') })] }), _jsx("div", { className: css.rowControl, children: _jsx("input", { id: "sync-cleanup-keep", className: css.numberInput, type: "number", min: 1, step: 1, value: settingsDraft.cleanup.keepCommits, disabled: readOnly || !cleanupOn, onChange: (event) => {
                                         const parsed = Number(event.target.value);

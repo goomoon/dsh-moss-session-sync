@@ -528,7 +528,8 @@ describe('SyncSectionController.syncNow', () => {
       configured: true,
       lastSyncAt: '2026-08-16T00:00:00.000Z',
       lastRun: {
-        imported: 2, pushed: 1, archived: 1, deleted: 1, deletedUnselected: 1,
+        imported: 2, pushed: 1, tombstones: 1, localDeleted: 1, localDeletePending: 1,
+        deleted: 1, deletedUnselected: 1,
         adopted: 1, dropped: 1, conflicts: ['c'],
       },
     })
@@ -559,6 +560,68 @@ describe('SyncSectionController.syncNow', () => {
     expect(await controller.syncNow()).toBe('session sync is disabled or has no configured remote')
     expect(controller.store.getSnapshot().syncing).toBe(false)
     expect(controller.store.getSnapshot().syncError).toBe('session sync is disabled or has no configured remote')
+  })
+
+  it('asks for image decisions before a manual sync and continues with them', async () => {
+    const images = [{
+      sessionId: 's1', title: 'demo', images: [{
+        attachmentId: 'sha256:a', mediaType: 'image/png', bytes: 10, placeholderBytes: 20,
+        width: 1, height: 1, originalAvailable: true, sessionIds: ['s1'],
+      }],
+    }]
+    const api = fakeSyncApi({ pendingImages: images })
+    const controller = bench(api)
+    await controller.load()
+
+    expect(await controller.syncNow()).toBeUndefined()
+    expect(controller.store.getSnapshot().attachmentPrompt).toEqual(images)
+    expect(api.syncNow).not.toHaveBeenCalled()
+
+    expect(await controller.confirmImages({ 'sha256:a': 'placeholder' })).toBeUndefined()
+    expect(api.syncNow).toHaveBeenCalledWith({ 'sha256:a': 'placeholder' })
+    expect(controller.store.getSnapshot().attachmentPrompt).toBeNull()
+  })
+
+  it('opens the image prompt after a cycle that deferred an undecided session', async () => {
+    const images = [{
+      sessionId: 's1', title: 'demo', images: [{
+        attachmentId: 'sha256:a', mediaType: 'image/png', bytes: 10, placeholderBytes: 20,
+        width: 1, height: 1, originalAvailable: true, sessionIds: ['s1'],
+      }],
+    }]
+    const api = fakeSyncApi({
+      pendingImages: images,
+      status: statusView({ configured: true, sessionStates: { s1: 'awaiting-images' } }),
+    })
+    api.pendingImages.mockResolvedValueOnce({ sessions: [] })
+    const controller = bench(api)
+    await controller.load()
+
+    expect(await controller.syncNow()).toBeUndefined()
+    expect(api.syncNow).toHaveBeenCalledWith()
+    expect(api.pendingImages).toHaveBeenCalledTimes(2)
+    expect(controller.store.getSnapshot().attachmentPrompt).toEqual(images)
+  })
+
+  it('previews and resolves a conflict and refreshes the nearby views', async () => {
+    const conflict = {
+      id: 's1', key: 'key', title: 'demo', running: false, localFingerprint: 'local-fp', remoteFingerprint: 'remote-fp',
+      local: { events: 2 }, remote: { events: 3 },
+    }
+    const answered = statusView({ lastSyncAt: '2026-08-16T00:00:00.000Z' })
+    const api = fakeSyncApi({ conflict, status: answered })
+    const controller = bench(api)
+    await controller.load()
+
+    expect(await controller.getConflict('s1')).toEqual(conflict)
+    expect(api.conflict).toHaveBeenCalledWith('s1')
+    await controller.resolveConflict('s1', {
+      choice: 'cloud', localFingerprint: 'local-fp', remoteFingerprint: 'remote-fp',
+    })
+    expect(api.resolveConflict).toHaveBeenCalledWith('s1', {
+      choice: 'cloud', localFingerprint: 'local-fp', remoteFingerprint: 'remote-fp',
+    })
+    expect(api.getSelection).toHaveBeenCalled()
   })
 })
 

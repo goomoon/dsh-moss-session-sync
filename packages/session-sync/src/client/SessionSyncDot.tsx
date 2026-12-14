@@ -5,9 +5,10 @@
  *
  * Colors: green = the last cycle exported this session; yellow = the turn is
  * closed and waiting for the next cycle; blue = a turn is running right now
- * (the log is open, so nothing can be exported yet); red = the last cycle
- * failed for this session. The dot disappears for sessions outside the sync
- * set — an unselected session is none of this plugin's business.
+ * (the log is open, so nothing can be exported yet); purple = local and cloud
+ * diverged and need a whole-version choice; red = the last cycle failed for
+ * this session. The dot disappears for sessions outside the sync set — an
+ * unselected session is none of this plugin's business.
  *
  * It never fetches on its own: the footer polls the status view and this
  * component renders off the same snapshot, so a sidebar with N rows still
@@ -17,7 +18,7 @@
 
 import { useEffect } from 'react'
 import type { HostObservable, PropsHooks, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconBranchOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SyncSectionController, SyncSectionState } from './controller.ts'
 import type { en } from './locales.ts'
 
@@ -29,6 +30,10 @@ export interface SessionSyncDotInjected {
   hooks: { snapshot: HostObservable<SyncSectionState> }
   /** Row copy. */
   t: (key: keyof typeof en, params?: Record<string, unknown>) => string
+  /** Raise the conflict dialog for one selected session. */
+  requestConflict?: (sessionId: string, displayTitle: string) => void
+  /** Open the image confirmation dialog. */
+  requestImages?: () => void
 }
 
 /**
@@ -39,7 +44,7 @@ export interface SessionSyncDotInjected {
 export type SessionSyncDotProps = Partial<PropsRuntime<'sidebar.session.row.leading'>>
   & Partial<Omit<SessionSyncDotInjected, 'hooks'>>
   & Partial<PropsHooks<SessionSyncDotInjected['hooks']>>
-  & { sessionId?: string; session?: { id?: string } }
+  & { sessionId?: string; session?: { id?: string; title?: string } }
 
 /** Dot colors, one per state. */
 const COLORS = {
@@ -48,6 +53,8 @@ const COLORS = {
   pending: '#d97706',
   unclosed: '#2563eb',
   error: '#dc2626',
+  conflict: '#9333ea',
+  'awaiting-images': '#d97706',
 } as const
 
 /** Copy key per state. */
@@ -57,6 +64,8 @@ const LABELS = {
   pending: 'dotPending',
   unclosed: 'dotUnclosed',
   error: 'dotError',
+  conflict: 'dotConflict',
+  'awaiting-images': 'dotAwaitingImages',
 } as const
 
 /**
@@ -88,7 +97,7 @@ function displayTime(iso: string): string {
  * @returns the dot, or nothing when the session is outside the sync set.
  */
 export function SessionSyncDot(props: SessionSyncDotProps) {
-  const { controller, useSnapshot, t } = props
+  const { controller, useSnapshot, t, requestConflict, requestImages } = props
   // The outlet can render before the slot's inject face lands.
   if (controller === undefined || useSnapshot === undefined || t === undefined) return null
   useEffect(() => { refreshStatusOnce(controller) }, [controller])
@@ -103,21 +112,87 @@ export function SessionSyncDot(props: SessionSyncDotProps) {
     time: state.sync.lastSyncAt === undefined ? '' : displayTime(state.sync.lastSyncAt),
     message: state.sync.lastError ?? '',
   })
+  if (kind === 'conflict') {
+    return (
+      <span style={{ display: 'inline-flex', alignItems: 'center', flex: '0 0 auto', marginInlineEnd: 6 }}>
+        <Tooltip label={requestConflict === undefined ? label : t('resolveConflict')} side="bottom" align="end" delayMs={300} portal>
+          {requestConflict === undefined ? (
+            <span
+              role="img"
+              aria-label={label}
+              style={{ display: 'inline-flex', color: COLORS.conflict, flex: '0 0 auto' }}
+            >
+              <IconBranchOutlineRegular size={14} />
+            </span>
+          ) : (
+            <button
+              type="button"
+              aria-label={t('resolveConflict')}
+              onClick={(event) => {
+                event.stopPropagation()
+                requestConflict(sessionId, props.session?.title ?? sessionId)
+              }}
+              style={{
+                border: 'none',
+                borderRadius: 4,
+                background: 'transparent',
+                color: COLORS.conflict,
+                width: 18,
+                height: 18,
+                padding: 0,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                flex: '0 0 auto',
+              }}
+            >
+              <IconBranchOutlineRegular size={14} />
+            </button>
+          )}
+        </Tooltip>
+      </span>
+    )
+  }
+  if (kind === 'awaiting-images' && requestImages !== undefined) {
+    return (
+      <span style={{ display: 'inline-flex', alignItems: 'center', flex: '0 0 auto', marginInlineEnd: 6 }}>
+        <Tooltip label={label} side="bottom" align="end" delayMs={300} portal>
+          <button
+            type="button"
+            aria-label={t('resolveImages')}
+            onClick={(event) => {
+              event.stopPropagation()
+              requestImages()
+            }}
+            style={{
+              border: 'none', borderRadius: '50%', background: 'transparent', width: 14, height: 14,
+              padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
+            }}
+          >
+            <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: '50%', background: COLORS[kind] }} />
+          </button>
+        </Tooltip>
+      </span>
+    )
+  }
   return (
-    <Tooltip label={label} side="bottom" align="end" delayMs={300} portal>
-      <span
-        role="img"
-        aria-label={label}
-        style={{
-          display: 'inline-block',
-          width: 6,
-          height: 6,
-          borderRadius: '50%',
-          background: COLORS[kind],
-          marginInlineEnd: 6,
-          flex: '0 0 auto',
-        }}
-      />
-    </Tooltip>
+    <span style={{ display: 'inline-flex', alignItems: 'center', flex: '0 0 auto' }}>
+      <Tooltip label={label} side="bottom" align="end" delayMs={300} portal>
+        <span
+          role="img"
+          aria-label={label}
+          style={{
+            display: 'inline-block',
+            width: 8,
+            height: 8,
+            borderRadius: '50%',
+            background: COLORS[kind],
+            marginInlineEnd: 6,
+            flex: '0 0 auto',
+          }}
+        />
+      </Tooltip>
+    </span>
   )
 }

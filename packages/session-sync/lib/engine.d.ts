@@ -27,9 +27,9 @@
  * pending list, where they wait for the user to create a matching local
  * workspace. Nothing is ever imported without a placement.
  *
- * Selection convergence: `sync.json` is a whole-set snapshot, not a grow-only
- * union like `archived.json`, because a union could never express closing
- * sync. Two rules make the snapshot convergent without any oscillation:
+ * Selection convergence: `sync.json` is a whole-set snapshot because a union
+ * could never express closing sync. Two rules make the snapshot convergent
+ * without any oscillation:
  *
  * - **A local edit publishes; otherwise this machine adopts.** Each machine
  *   keeps a sync anchor (the selection it actually applied last cycle plus the
@@ -72,17 +72,10 @@
  * are stale snapshots from an older plugin; the owning machine replaces them
  * with its closed log).
  *
- * Archive policy: the harness archive set (sessions hidden from every
- * grouping surface) is machine-local and grow-only, so each workspace's
- * `archived.json` carries the union of every machine's archive marks.
- * Imports apply the repo's marks to locally held sessions; exports union
- * this machine's marks back. The grow-only contract on both sides makes the
- * union convergent — the repo file is a CRDT, never a merge conflict. An
- * archived session is retired from git: its artifact is deleted from the repo
- * (the local copy stays untouched). The archive list stays separate from
- * `sync.json` because it only decides what is hidden, while the selection
- * decides what is synchronized, and an id can be marked archived by a machine
- * that never selected it.
+ * Archive policy: harness archiving is a machine-local hide-only operation,
+ * exactly like the harness default. The sync engine neither reads nor writes
+ * `archived.json`; old archive files in the repo are left untouched and do
+ * not affect selection, import, export, or cleanup.
  *
  * Record policy: every real transfer appends one record to the session's
  * `records.json` — which machine, when, which direction, how many events, how
@@ -100,8 +93,9 @@
  */
 import { SessionId } from '@deepseek-ai/dsh-session';
 import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session';
-import type { LocalSelection, PortableSession, SyncState } from './format.ts';
+import type { LocalSelection, PortableSession, SessionDeletionEntry, SyncState } from './format.ts';
 import type { SessionSyncSettings } from './settings.ts';
+import type { AttachmentDecisions, ImageRef } from './attachments.ts';
 /** Persistence service surface the engine drives. */
 export interface SyncPersistence {
     /** Inspect one complete logical session, or `undefined` when absent. */
@@ -112,6 +106,10 @@ export interface SyncPersistence {
     append(id: SessionId, events: readonly SessionEvent[]): Promise<void>;
     /** List every materialized session header. */
     list(): Promise<SessionHeader[]>;
+    /** Replace one stored session's whole log (used by conflict resolution). */
+    replace?(session: PortableSession): Promise<void>;
+    /** Delete one stored session when it is safe to do so. */
+    deleteSession?(id: SessionId): Promise<'deleted' | 'busy' | 'absent'>;
 }
 /** Workspace entity surface the engine attaches imported sessions to. */
 export interface SyncWorkspace {
@@ -130,10 +128,10 @@ export interface SyncWorkspaceRegistry {
     list(): SyncWorkspace[];
     /** Resolve an existing workspace by canonical path without creating one. */
     resolveByPath(path: string): Promise<SyncWorkspace | undefined>;
-    /** The registry-global archived-session ids (the hide-from-every-surface set). */
-    archivedSessionIds(): readonly SessionId[];
-    /** Durably archive one session (idempotent; rejects sessions the machine does not hold). */
-    archiveSession(id: SessionId): Promise<void>;
+    /** Legacy archive surface; the sync engine no longer reads or writes it. */
+    archivedSessionIds?(): readonly SessionId[];
+    /** Legacy archive surface; the sync engine no longer reads or writes it. */
+    archiveSession?(id: SessionId): Promise<void>;
 }
 /**
  * Projection-cache surface the engine pre-warms. Session list rows render
@@ -165,6 +163,14 @@ export interface SyncFilesystem {
     listDirs(rel: string): Promise<string[]>;
     /** List file names inside a repo-relative directory; empty when absent. */
     listFiles(rel: string): Promise<string[]>;
+    /** Read a repo-relative binary file; `undefined` when absent. */
+    readRepoBytes?(rel: string): Promise<Uint8Array | undefined>;
+    /** Write a repo-relative binary file, creating parent directories. */
+    writeRepoBytes?(rel: string, content: Uint8Array): Promise<void>;
+    /** Read this machine's stored attachment object; `undefined` when absent. */
+    readLocalAttachment?(id: string): Promise<Uint8Array | undefined>;
+    /** Write this machine's stored attachment object. */
+    writeLocalAttachment?(id: string, content: Uint8Array): Promise<void>;
     /** Read this machine's sync anchor; `undefined` before its first cycle. */
     readState(): Promise<SyncState | undefined>;
     /** Persist this machine's sync anchor (written after a successful push). */
@@ -173,6 +179,12 @@ export interface SyncFilesystem {
     readLocalSelection(): Promise<LocalSelection | undefined>;
     /** Persist this machine's selection mirror (the user's own selection). */
     writeLocalSelection(selection: LocalSelection): Promise<void>;
+    /** Read this machine's unserialized deletion tombstones. */
+    readPendingDeletions?(): Promise<SessionDeletionEntry[]>;
+    /** Persist this machine's unserialized deletion tombstones. */
+    writePendingDeletions?(entries: readonly SessionDeletionEntry[]): Promise<void>;
+    /** Delete this machine's attachment object; missing objects are a no-op. */
+    deleteLocalAttachment?(id: string): Promise<void>;
 }
 /** Git surface of one cycle: ensure → fetch → reset → add → commit → push. */
 export interface SyncGit {
@@ -209,6 +221,8 @@ export interface SyncEngineDeps {
     };
     /** Clock, for selection timestamps and records; defaults to the system clock. */
     now?: () => Date;
+    /** Whether a session currently has a running agent on this machine. */
+    isSessionRunning?: (id: SessionId) => boolean;
 }
 /** One repo workspace whose sessions this machine could not place. */
 export interface PendingWorkspace {
@@ -223,7 +237,7 @@ export interface PendingWorkspace {
 }
 /** Outcome counters of one completed cycle. */
 /** Outcome the export pass reached for one session this cycle. */
-export type SyncRunResultState = 'synced' | 'unclosed' | 'error';
+export type SyncRunResultState = 'synced' | 'unclosed' | 'error' | 'conflict' | 'awaiting-images';
 export interface SyncRunResult {
     /** Sessions imported (created or extended) this cycle. */
     imported: number;
@@ -237,9 +251,13 @@ export interface SyncRunResult {
     importedIds: string[];
     /** Sessions whose repo artifact was updated from local state. */
     pushed: number;
-    /** Sessions this machine newly marked archived from the repo's archive lists. */
-    archived: number;
-    /** Archived sessions' repo artifacts deleted this cycle (git space reclaim). */
+    /** Permanent tombstones known after merging the repo and this machine. */
+    tombstones: number;
+    /** Local sessions deleted by this cycle after their tombstones were applied. */
+    localDeleted: number;
+    /** Local sessions whose deletion is still waiting for the session to close. */
+    localDeletePending: number;
+    /** Deleted sessions' repo artifacts removed this cycle. */
     deleted: number;
     /** Repo artifacts deleted this cycle because the selection no longer covers them. */
     deletedUnselected: number;
@@ -285,17 +303,15 @@ export interface SelectionInput {
     repoIds: readonly string[] | undefined;
     /** This machine's anchor, or `undefined` before its first cycle. */
     anchor: SyncState | undefined;
-    /** Registry-global archived ids. */
-    archivedIds: readonly string[];
-    /** Archived ids the repo's archive lists mark. */
-    repoArchivedIds: readonly string[];
+    /** Permanent deleted-session ids; these override selections and imports. */
+    deletedIds?: readonly string[];
 }
 /**
  * Decide one cycle's selection work from the repo's snapshot, this machine's
  * selection, and the anchor they last agreed on. Pure and total: the cycle
  * feeds the decision to the mirror write and the repo writes, so the
  * convergence rules stay testable on their own.
- * @param input - the repo's ids, the local set, the anchor, and both archive sets.
+ * @param input - the repo's ids, the local set, the anchor, and deletion tombstones.
  * @returns the selection this cycle mirrors, publishes, and retires.
  */
 export declare function decideSelectionSync(input: SelectionInput): SelectionDecision;
@@ -336,6 +352,28 @@ export declare function assignWorkspaceKey(input: {
     claimed: ReadonlySet<string>;
     existing: ReadonlySet<string>;
 }): string;
+/** Raised when an export needs the user to choose how images are transferred. */
+export declare class AttachmentConfirmationRequiredError extends Error {
+    /** The image references that still need an explicit choice. */
+    readonly refs: ImageRef[];
+    /** @param refs - image refs that have neither a recorded choice nor a repo copy. */
+    constructor(refs: ImageRef[]);
+}
+/** Whether either this machine or the cloud repo holds the original bytes. */
+export declare function attachmentOriginalAvailable(deps: SyncEngineDeps, ref: ImageRef): Promise<boolean>;
+/**
+ * Image references that must be explicitly confirmed before a session can be
+ * exported. A recorded placeholder choice, a recorded original choice whose
+ * bytes are available, and an original already present in the repo all count
+ * as confirmed. Everything else (including a missing local original, which
+ * must still be explicitly turned into a placeholder) needs a user choice.
+ * @param deps - sync engine surfaces.
+ * @param events - the local session's events.
+ * @param decisions - decisions already recorded in the repo.
+ */
+export declare function pendingAttachmentConfirmation(deps: SyncEngineDeps, events: readonly SessionEvent[], decisions: AttachmentDecisions): Promise<ImageRef[]>;
+export declare function prepareExportSession(deps: SyncEngineDeps, local: PortableSession, decisions: AttachmentDecisions, errors: string[]): Promise<PortableSession>;
+export declare function ensureLocalAttachments(deps: SyncEngineDeps, events: readonly SessionEvent[]): Promise<void>;
 /**
  * Run one complete sync cycle and report what it changed. Git failures
  * reject the cycle (the caller records them on the status view); per-session
@@ -343,6 +381,11 @@ export declare function assignWorkspaceKey(input: {
  * @param deps - services, settings, filesystem, and git surfaces.
  * @returns the cycle's outcome counters.
  */
-export declare function runSyncCycle(deps: SyncEngineDeps): Promise<SyncRunResult>;
+/** Optional input supplied by a manual sync confirmation. */
+export interface SyncCycleInput {
+    /** Image choices collected before the cycle; merged into the repo registry. */
+    attachmentDecisions?: AttachmentDecisions;
+}
+export declare function runSyncCycle(deps: SyncEngineDeps, input?: SyncCycleInput): Promise<SyncRunResult>;
 /** Re-export the repo layout vocabulary for consumers of the engine's results. */
 export { ARCHIVE_NAME, MANIFEST_NAME, SYNC_RECORD_LIMIT, WORKSPACES_DIR } from './format.ts';

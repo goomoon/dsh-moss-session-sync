@@ -21,19 +21,21 @@ const t = makeTranslate(zh) as SyncSelectionTreeProps['t']
 
 /** Mount the tree over one selection with inert actions. */
 function mount(selection: Parameters<typeof selectionView>[0], overrides: Partial<SyncSelectionTreeProps> = {}) {
-  const onCloseSync = vi.fn()
+  const onRemoveSync = vi.fn()
+  const onDeleteSession = vi.fn()
   const onOpenRecords = vi.fn()
   const view = render(
     <SyncSelectionTree
       selection={selectionView(selection)}
       closing={null}
-      onCloseSync={onCloseSync}
+      onRemoveSync={onRemoveSync}
+      onDeleteSession={onDeleteSession}
       onOpenRecords={onOpenRecords}
       t={t}
       {...overrides}
     />,
   )
-  return { view, onCloseSync, onOpenRecords }
+  return { view, onRemoveSync, onDeleteSession, onOpenRecords }
 }
 
 describe('SyncSelectionTree', () => {
@@ -146,8 +148,8 @@ describe('SyncSelectionTree', () => {
     expect(screen.getByRole('img', { name: t('sessionNotPresent') })).toBeTruthy()
   })
 
-  it('opens the row menu and reports its two verbs', () => {
-    const { onCloseSync, onOpenRecords } = mount({
+  it('opens the row menu and reports its three verbs', () => {
+    const { onRemoveSync, onDeleteSession, onOpenRecords } = mount({
       workspaces: [{
         key: 'ws-1',
         name: 'demo',
@@ -162,14 +164,19 @@ describe('SyncSelectionTree', () => {
     const menu = screen.getByRole('menu')
     fireEvent.click(within(menu).getByRole('menuitem', { name: t('viewRecords') }))
     expect(onOpenRecords).toHaveBeenCalledWith('s1', 'Demo session')
-    expect(onCloseSync).not.toHaveBeenCalled()
+    expect(onRemoveSync).not.toHaveBeenCalled()
+    expect(onDeleteSession).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole('button', { name: t('sessionMenuAria', { name: 'Demo session' }) }))
-    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: t('closeSync') }))
-    expect(onCloseSync).toHaveBeenCalledWith('s1')
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: t('removeSync') }))
+    expect(onRemoveSync).toHaveBeenCalledWith('s1', 'Demo session')
+
+    fireEvent.click(screen.getByRole('button', { name: t('sessionMenuAria', { name: 'Demo session' }) }))
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: t('deleteSession') }))
+    expect(onDeleteSession).toHaveBeenCalledWith('s1', 'Demo session')
   })
 
-  it('holds the close verb while that session write is in flight', () => {
+  it('holds the tree actions while that session write is in flight', () => {
     mount({
       workspaces: [{
         key: 'ws-1',
@@ -181,7 +188,8 @@ describe('SyncSelectionTree', () => {
       total: 1,
     }, { closing: 's1' })
     fireEvent.click(screen.getByRole('button', { name: t('sessionMenuAria', { name: 'Demo session' }) }))
-    expect(screen.getByRole('menuitem', { name: t('closeSync') })).toHaveProperty('disabled', true)
+    expect(screen.getByRole('menuitem', { name: t('removeSync') })).toHaveProperty('disabled', true)
+    expect(screen.getByRole('menuitem', { name: t('deleteSession') })).toHaveProperty('disabled', true)
   })
 
   it('folds and unfolds a group without losing its rows', () => {
